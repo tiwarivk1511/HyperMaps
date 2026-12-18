@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../models/road_incident.dart';
 import '../../models/traffic_signal.dart';
 import '../../providers/navigation_provider.dart';
 import '../theme/app_theme.dart';
@@ -13,6 +14,10 @@ class HudOverlay extends StatelessWidget {
     final signal = navProvider.nextTrafficSignal;
     final dist = navProvider.distanceToNextSignalMeters;
     final step = navProvider.currentStep;
+    final speedLimit = navProvider.currentRoadSpeedLimitKmH;
+    final isOverSpeed = navProvider.isOverSpeedLimit;
+    final activeCam = navProvider.activeSpeedCameraAlert;
+    final activeDiversion = navProvider.activeDiversionAlert;
 
     final Color sigColor = signal == null
         ? AppTheme.cyberBlue
@@ -87,31 +92,95 @@ class HudOverlay extends StatelessWidget {
                     const SizedBox(height: 16),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.baseline,
-                      textBaseline: TextBaseline.alphabetic,
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        Text(
-                          "${navProvider.vehicleSpeedKmH}",
-                          style: const TextStyle(
-                            color: AppTheme.cyberBlue,
-                            fontSize: 112,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: -2,
-                            height: 1.0,
-                          ),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.baseline,
+                          textBaseline: TextBaseline.alphabetic,
+                          children: [
+                            Text(
+                              "${navProvider.vehicleSpeedKmH}",
+                              style: TextStyle(
+                                color: isOverSpeed ? AppTheme.signalRed : AppTheme.cyberBlue,
+                                fontSize: 112,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: -2,
+                                height: 1.0,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              "KM/H",
+                              style: TextStyle(
+                                color: isOverSpeed ? AppTheme.signalRed : AppTheme.cyberBlue,
+                                fontSize: 22,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 8),
-                        const Text(
-                          "KM/H",
-                          style: TextStyle(
-                            color: AppTheme.cyberBlue,
-                            fontSize: 22,
-                            fontWeight: FontWeight.bold,
+                        const SizedBox(width: 24),
+                        Container(
+                          width: 68,
+                          height: 68,
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: AppTheme.signalRed, width: 6),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            "$speedLimit",
+                            style: const TextStyle(
+                              color: Colors.black,
+                              fontSize: 26,
+                              fontWeight: FontWeight.w900,
+                            ),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 24),
+                    if (activeCam != null) ...[
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.signalRed.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: AppTheme.signalRed, width: 2),
+                        ),
+                        child: Text(
+                          "RADAR AHEAD · ${activeCam.speedLimitKmH} KM/H · ${navProvider.distanceToCameraMeters} M",
+                          style: const TextStyle(
+                            color: AppTheme.signalRed,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.8,
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (activeDiversion != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.neonAmber.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: AppTheme.neonAmber, width: 2),
+                        ),
+                        child: Text(
+                          "${activeDiversion.incident.type.label.toUpperCase()} · ${activeDiversion.distanceMeters} M",
+                          style: const TextStyle(
+                            color: AppTheme.neonAmber,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.8,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 20),
                     if (signal != null)
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 14),

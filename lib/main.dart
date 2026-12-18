@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 
 import 'providers/navigation_provider.dart';
 import 'ui/theme/app_theme.dart';
-import 'ui/screens/main_navigation_screen.dart';
+import 'ui/screens/splash_screen.dart';
 
 void main() {
   runApp(const HyperMapsApp());
@@ -17,11 +17,12 @@ class HyperMapsApp extends StatelessWidget {
     return ChangeNotifierProvider(
       create: (_) => NavigationProvider(),
       child: MaterialApp(
-        title: 'HyperMaps Pro - Global Smart Navigation & Live Signal Countdown',
+        title: 'HyperMaps - Global Navigation, Live Traffic & Transit',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.darkTheme,
-        home: const MainNavigationScreen(),
+        home: const SplashScreen(),
       ),
     );
   }
 }
+

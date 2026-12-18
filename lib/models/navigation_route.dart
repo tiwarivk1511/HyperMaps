@@ -3,8 +3,10 @@ import 'package:latlong2/latlong.dart';
 import 'traffic_signal.dart';
 import 'lane_info.dart';
 import 'speed_camera.dart';
+import 'speed_limit_zone.dart';
 import 'poi_marker.dart';
 import 'road_incident.dart';
+import 'toll_plaza.dart';
 
 enum TravelMode {
   drive,
@@ -12,6 +14,7 @@ enum TravelMode {
   twoWheeler,
   walk,
   transit,
+  rideHailing,
 }
 
 extension TravelModeDetails on TravelMode {
@@ -26,7 +29,9 @@ extension TravelModeDetails on TravelMode {
       case TravelMode.walk:
         return "Walk";
       case TravelMode.transit:
-        return "Transit";
+        return "Metro / Rail";
+      case TravelMode.rideHailing:
+        return "Ride Cab";
     }
   }
 
@@ -41,7 +46,9 @@ extension TravelModeDetails on TravelMode {
       case TravelMode.walk:
         return Icons.directions_walk_rounded;
       case TravelMode.transit:
-        return Icons.directions_transit_rounded;
+        return Icons.directions_subway_rounded;
+      case TravelMode.rideHailing:
+        return Icons.local_taxi_rounded;
     }
   }
 
@@ -49,6 +56,7 @@ extension TravelModeDetails on TravelMode {
     switch (this) {
       case TravelMode.drive:
       case TravelMode.evEco:
+      case TravelMode.rideHailing:
         return "driving";
       case TravelMode.twoWheeler:
         return "bike";
@@ -93,6 +101,64 @@ extension CongestionColor on CongestionLevel {
         return "Gridlock";
     }
   }
+}
+
+class TransitLeg {
+  final String lineName;
+  final String lineCode;
+  final Color lineColor;
+  final String modeLabel; // Walk, Metro, Train, Bus
+  final String fromStop;
+  final String toStop;
+  final int stopCount;
+  final int durationMins;
+  final String nextDeparture;
+  final List<String> scheduleTimes;
+  final String frequencyText;
+  final String platformOrGate;
+  final String fareText;
+  final List<LatLng> points;
+
+  const TransitLeg({
+    required this.lineName,
+    required this.lineCode,
+    required this.lineColor,
+    required this.modeLabel,
+    required this.fromStop,
+    required this.toStop,
+    this.stopCount = 0,
+    required this.durationMins,
+    this.nextDeparture = '',
+    this.scheduleTimes = const [],
+    this.frequencyText = '',
+    this.platformOrGate = '',
+    this.fareText = '',
+    this.points = const [],
+  });
+}
+
+class RideHailingOption {
+  final String id;
+  final String providerName;
+  final String vehicleType;
+  final int pickupEtaMins;
+  final int tripDurationMins;
+  final String fareEstimate;
+  final String badge;
+  final Color accentColor;
+  final IconData icon;
+
+  const RideHailingOption({
+    required this.id,
+    required this.providerName,
+    required this.vehicleType,
+    required this.pickupEtaMins,
+    required this.tripDurationMins,
+    required this.fareEstimate,
+    this.badge = '',
+    required this.accentColor,
+    required this.icon,
+  });
 }
 
 class RouteSegment {
@@ -144,9 +210,15 @@ class NavigationRoute {
   final List<RouteSegment> segments;
   final List<TrafficSignalNode> trafficSignals;
   final List<SpeedCamera> speedCameras;
+  final List<SpeedLimitZone> speedLimitZones;
+  final int defaultSpeedLimitKmH;
+  final DateTime? liveDataUpdatedAt;
+  final List<TollPlaza> tollPlazas;
   final List<NavigationStep> steps;
   final List<PoiMarker> pois;
   final List<RoadIncident> incidents;
+  final List<TransitLeg> transitLegs;
+  final List<RideHailingOption> rideOptions;
 
   const NavigationRoute({
     required this.id,
@@ -165,10 +237,34 @@ class NavigationRoute {
     required this.segments,
     required this.trafficSignals,
     required this.speedCameras,
+    this.speedLimitZones = const [],
+    this.defaultSpeedLimitKmH = 50,
+    this.liveDataUpdatedAt,
+    this.tollPlazas = const [],
     required this.steps,
     this.pois = const [],
     this.incidents = const [],
+    this.transitLegs = const [],
+    this.rideOptions = const [],
   });
+
+  CongestionLevel get overallCongestion {
+    double heavyKm = 0;
+    double modKm = 0;
+    double total = 0;
+    for (final s in segments) {
+      total += s.lengthKm;
+      if (s.congestion == CongestionLevel.heavy || s.congestion == CongestionLevel.gridlock) {
+        heavyKm += s.lengthKm;
+      } else if (s.congestion == CongestionLevel.moderate) {
+        modKm += s.lengthKm;
+      }
+    }
+    if (total <= 0) return CongestionLevel.freeFlow;
+    if (heavyKm / total >= 0.22) return CongestionLevel.heavy;
+    if ((heavyKm + modKm) / total >= 0.28) return CongestionLevel.moderate;
+    return CongestionLevel.freeFlow;
+  }
 
   List<LatLng> get allPoints {
     final List<LatLng> points = [];
@@ -185,6 +281,14 @@ class NavigationRoute {
   NavigationRoute copyWith({
     List<PoiMarker>? pois,
     List<RoadIncident>? incidents,
+    List<TrafficSignalNode>? trafficSignals,
+    List<SpeedCamera>? speedCameras,
+    List<SpeedLimitZone>? speedLimitZones,
+    int? defaultSpeedLimitKmH,
+    DateTime? liveDataUpdatedAt,
+    List<TollPlaza>? tollPlazas,
+    List<TransitLeg>? transitLegs,
+    List<RideHailingOption>? rideOptions,
   }) {
     return NavigationRoute(
       id: id,
@@ -201,11 +305,17 @@ class NavigationRoute {
       hasTolls: hasTolls,
       usesHighway: usesHighway,
       segments: segments,
-      trafficSignals: trafficSignals,
-      speedCameras: speedCameras,
+      trafficSignals: trafficSignals ?? this.trafficSignals,
+      speedCameras: speedCameras ?? this.speedCameras,
+      speedLimitZones: speedLimitZones ?? this.speedLimitZones,
+      defaultSpeedLimitKmH: defaultSpeedLimitKmH ?? this.defaultSpeedLimitKmH,
+      liveDataUpdatedAt: liveDataUpdatedAt ?? this.liveDataUpdatedAt,
+      tollPlazas: tollPlazas ?? this.tollPlazas,
       steps: steps,
       pois: pois ?? this.pois,
       incidents: incidents ?? this.incidents,
+      transitLegs: transitLegs ?? this.transitLegs,
+      rideOptions: rideOptions ?? this.rideOptions,
     );
   }
 }

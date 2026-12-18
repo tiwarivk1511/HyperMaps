@@ -57,6 +57,7 @@ class AiCopilotService {
   /// - "fastest route to Connaught Place"
   /// - "shortest route without tolls to IGI Airport"
   /// - "find ev charger nearby"
+  /// - "metro to Rajiv Chowk" / "book uber to IGI Airport"
   /// - "switch to satellite" / "hindi" / "start 3d drive"
   static AiIntentResult parseUserPrompt(String rawPrompt) {
     final q = rawPrompt.trim();
@@ -123,21 +124,55 @@ class AiCopilotService {
         reply: 'AI Co-Pilot: Locating nearest hospitals and emergency care.',
       );
     }
+    if ((lower.contains('metro') ||
+            lower.contains('train') ||
+            lower.contains('subway') ||
+            lower.contains('rail')) &&
+        !lower.contains('to ') &&
+        !lower.contains('route') &&
+        !lower.contains('direction')) {
+      return const AiIntentResult(
+        intent: AiIntentType.nearbyCategory,
+        category: PoiCategory.transitHub,
+        reply: 'AI Co-Pilot: Locating nearby Metro & Train stations with live schedules.',
+      );
+    }
+    if (lower.contains('attraction') ||
+        lower.contains('tourist') ||
+        lower.contains('landmark') ||
+        lower.contains('museum') ||
+        lower.contains('local spot') ||
+        lower.contains('sightseeing')) {
+      return const AiIntentResult(
+        intent: AiIntentType.nearbyCategory,
+        category: PoiCategory.attraction,
+        reply: 'AI Co-Pilot: Discovering top local spots, landmarks & user-reviewed attractions nearby.',
+      );
+    }
     if (lower.contains('food') || lower.contains('restaurant') || lower.contains('cafe')) {
       return const AiIntentResult(
         intent: AiIntentType.nearbyCategory,
         category: PoiCategory.restaurant,
-        reply: 'AI Co-Pilot: Discovering nearby restaurants on OpenStreetMap.',
+        reply: 'AI Co-Pilot: Discovering nearby restaurants & cafes on OpenStreetMap.',
       );
     }
 
-    // Route planning intents ("route to X", "directions to X", "go to X")
+    // Route planning intents ("route to X", "directions to X", "go to X", "metro to X", "book cab to X")
     final toMatch = RegExp(r'(?:to|towards|for)\s+(.+)$', caseSensitive: false).firstMatch(q);
     final bool isRouteCmd = lower.contains('route') ||
         lower.contains('direction') ||
         lower.contains('shortest') ||
         lower.contains('fastest') ||
         lower.contains('avoid toll') ||
+        lower.contains('metro') ||
+        lower.contains('train') ||
+        lower.contains('transit') ||
+        lower.contains('uber') ||
+        lower.contains('ola') ||
+        lower.contains('didi') ||
+        lower.contains('cab') ||
+        lower.contains('taxi') ||
+        lower.contains('ride') ||
         lower.startsWith('go to ');
 
     if (isRouteCmd && toMatch != null) {
@@ -154,6 +189,21 @@ class AiCopilotService {
         mode = TravelMode.twoWheeler;
       }
       if (lower.contains('ev') || lower.contains('eco')) mode = TravelMode.evEco;
+      if (lower.contains('metro') ||
+          lower.contains('train') ||
+          lower.contains('subway') ||
+          lower.contains('transit') ||
+          lower.contains('bus')) {
+        mode = TravelMode.transit;
+      }
+      if (lower.contains('cab') ||
+          lower.contains('taxi') ||
+          lower.contains('uber') ||
+          lower.contains('ola') ||
+          lower.contains('didi') ||
+          lower.contains('ride')) {
+        mode = TravelMode.rideHailing;
+      }
 
       return AiIntentResult(
         intent: AiIntentType.planRoute,
@@ -161,8 +211,11 @@ class AiCopilotService {
         travelMode: mode,
         preferShortest: preferShortest,
         avoidTolls: avoidTolls,
-        reply:
-            'AI Co-Pilot: Computing ${preferShortest ? "shortest" : "fastest"} GeoJSON road routes to "$target"...',
+        reply: mode == TravelMode.transit
+            ? 'AI Co-Pilot: Finding Metro & Train schedules + transfer corridors to "$target"...'
+            : (mode == TravelMode.rideHailing
+                ? 'AI Co-Pilot: Estimating live cab/ride-hailing fares & ETA to "$target"...'
+                : 'AI Co-Pilot: Computing ${preferShortest ? "shortest" : "fastest"} GeoJSON road routes to "$target"...'),
       );
     }
 

@@ -18,6 +18,7 @@ class TranslationService {
   static const List<AppLanguage> supportedLanguages = [
     AppLanguage(code: 'en', englishName: 'English', nativeName: 'English'),
     AppLanguage(code: 'hi', englishName: 'Hindi', nativeName: 'हिन्दी'),
+    AppLanguage(code: 'zh-cn', englishName: 'Chinese', nativeName: '中文'),
     AppLanguage(code: 'ta', englishName: 'Tamil', nativeName: 'தமிழ்'),
     AppLanguage(code: 'te', englishName: 'Telugu', nativeName: 'తెలుగు'),
     AppLanguage(code: 'bn', englishName: 'Bengali', nativeName: 'বাংলা'),
@@ -50,13 +51,16 @@ class TranslationService {
 
   /// Core UI strings pre-registered for instant batch translation when switching language
   static const List<String> coreUiStrings = [
-    "Pro Global Navigation",
+    "Global Maps · Transit · Live Traffic",
     "Search city, route, signals, EV...",
     "Traffic Signals",
     "Speed Radars",
     "EV Charging",
     "Fuel",
     "Parking",
+    "Hospitals",
+    "Attractions",
+    "Metro & Trains",
     "AVAILABLE ROUTES",
     "Start Drive",
     "Pause",
@@ -107,6 +111,7 @@ class TranslationService {
     "Share ETA",
     "Report Hazard",
     "Map Layers",
+    "Map Engine",
     "Live Traffic",
     "Turn-by-Turn Steps",
     "Street / Clean",
@@ -120,6 +125,37 @@ class TranslationService {
     "All Permissions Active",
     "Continue",
     "Close",
+    "LIVE GPS",
+    "No Tolls Ahead",
+    "Free Flow",
+    "Moderate Traffic",
+    "Heavy Traffic",
+    "Gridlock",
+    "Traffic",
+    "Tolls",
+    "0 Signals Ahead",
+    "FREE",
+    "SLOW",
+    "HEAVY",
+    "JAM",
+    "Sim",
+    "Speed Limits",
+    "Auto-Sync Live",
+    "Radars & Diversions",
+    "Radars, Speed Limits & Diversions",
+    "Road Diversion",
+    "Road Closed",
+    "Detour / Reroute",
+    "Current Limit",
+    "Next Limit",
+    "Radars",
+    "Diversions",
+    "Live Sync Ready",
+    "Public Transport",
+    "Ride-Hailing",
+    "Book Ride",
+    "Contact Details",
+    "User Reviews",
   ];
 
   Future<void> setLanguage(String langCode) async {
@@ -143,7 +179,6 @@ class TranslationService {
       return langCache[englishText]!;
     }
 
-    // Trigger background translation via Google Translate library
     _translateAndCache(englishText, _currentLanguageCode);
     return englishText;
   }
@@ -165,7 +200,6 @@ class TranslationService {
   Future<void> preTranslateBatch(List<String> texts, String langCode) async {
     if (langCode == 'en') return;
 
-    // Translate missing strings in controlled parallel chunks
     final langCache = _cache.putIfAbsent(langCode, () => {});
     final missing = texts.where((t) => !langCache.containsKey(t)).toList();
     if (missing.isEmpty) return;

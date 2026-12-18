@@ -14,14 +14,16 @@ class JunctionZoomCard extends StatefulWidget {
 class _JunctionZoomCardState extends State<JunctionZoomCard>
     with SingleTickerProviderStateMixin {
   late final AnimationController _flowController;
+  bool _isFlowRunning = false;
 
   @override
   void initState() {
     super.initState();
+    // Only animate when junction card is actively shown in simulation mode
     _flowController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1400),
-    )..repeat();
+    );
   }
 
   @override
@@ -30,11 +32,24 @@ class _JunctionZoomCardState extends State<JunctionZoomCard>
     super.dispose();
   }
 
+  void _syncFlowAnimation(bool active) {
+    if (active && !_isFlowRunning) {
+      _isFlowRunning = true;
+      _flowController.repeat();
+    } else if (!active && _isFlowRunning) {
+      _isFlowRunning = false;
+      _flowController.stop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final navProvider = Provider.of<NavigationProvider>(context);
     final preview = navProvider.activeJunctionPreview;
-    if (preview == null || !navProvider.isSimulating) {
+    final shouldAnimate = preview != null && navProvider.isSimulating;
+    _syncFlowAnimation(shouldAnimate);
+
+    if (!shouldAnimate) {
       return const SizedBox.shrink();
     }
 

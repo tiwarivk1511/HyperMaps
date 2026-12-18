@@ -109,7 +109,7 @@ class RouteProgressLightBar extends StatelessWidget {
                         ),
                       ),
                       // Traffic signal dots along route
-                      ...navProvider.activeSignals.map((sig) {
+                      ...navProvider.routeSignals.map((sig) {
                         final leftPos = (barWidth * sig.routeProgress).clamp(4.0, barWidth - 10.0);
                         final sigColor = sig.currentState == SignalLightState.green
                             ? AppTheme.neonGreen

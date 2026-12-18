@@ -30,7 +30,32 @@ class TrafficSignalService {
       ..clear()
       ..addAll(signals);
     _onSignalTick = onTick;
+    if (_activeSignals.isEmpty) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
     _startTimer();
+  }
+
+  /// Updates active signals while preserving smooth countdown continuity for matching IDs.
+  void mergeSignalsPreservingLiveState(
+    List<TrafficSignalNode> signals,
+    VoidCallback onTick,
+  ) {
+    final existingById = {for (final s in _activeSignals) s.id: s};
+    final merged = signals.map((sig) {
+      final prev = existingById[sig.id];
+      if (prev != null) {
+        return sig.copyWith(
+          currentState: prev.currentState,
+          remainingSeconds: prev.remainingSeconds,
+          laneSignals: prev.laneSignals.isNotEmpty ? prev.laneSignals : sig.laneSignals,
+        );
+      }
+      return sig;
+    }).toList();
+    initializeSignals(merged, onTick);
   }
 
   void _startTimer() {

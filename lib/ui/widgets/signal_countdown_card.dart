@@ -7,8 +7,9 @@ import '../theme/app_theme.dart';
 
 class SignalCountdownCard extends StatelessWidget {
   final bool compact;
+  final double? maxWidth;
 
-  const SignalCountdownCard({super.key, this.compact = false});
+  const SignalCountdownCard({super.key, this.compact = false, this.maxWidth});
 
   Color _stateColor(SignalLightState state) {
     switch (state) {
@@ -35,6 +36,8 @@ class SignalCountdownCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final navProvider = Provider.of<NavigationProvider>(context);
+    if (!navProvider.showSignalsOverlay) return const SizedBox.shrink();
+
     final signal = navProvider.nextTrafficSignal;
     final upcoming = navProvider.upcomingSignals;
     final distMeters = navProvider.distanceToNextSignalMeters;
@@ -43,8 +46,11 @@ class SignalCountdownCard extends StatelessWidget {
     if (signal == null) return const SizedBox.shrink();
 
     final statusColor = _stateColor(signal.currentState);
+    final nextColor = _stateColor(signal.nextPhaseState);
     final stateLabel = _stateLabel(signal.currentState, navProvider);
-    final cardWidth = compact ? 280.0 : 335.0;
+    final nextLabel = _stateLabel(signal.nextPhaseState, navProvider);
+    final cardWidth = maxWidth ?? (compact ? 280.0 : 335.0);
+    final isExplore = !navProvider.hasActiveRoute && !navProvider.isInDriveMode;
 
     return Container(
       width: cardWidth,
@@ -84,13 +90,45 @@ class SignalCountdownCard extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      "$distMeters m · ${navProvider.tr(gw.adviceText)}",
+                      isExplore
+                          ? "$distMeters m · ${navProvider.tr("Nearest Live Signal")}"
+                          : "$distMeters m · ${navProvider.tr(gw.adviceText)}",
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: gw.waitCycles == 0 ? AppTheme.neonGreen : AppTheme.neonAmber,
+                        color: isExplore
+                            ? AppTheme.cyberBlue
+                            : (gw.waitCycles == 0 ? AppTheme.neonGreen : AppTheme.neonAmber),
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: statusColor.withValues(alpha: 0.5)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 5.5,
+                      height: 5.5,
+                      decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 4),
+                    const Text(
+                      "LIVE",
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 8.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
                       ),
                     ),
                   ],
@@ -137,19 +175,20 @@ class SignalCountdownCard extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            "${signal.remainingSeconds}",
+                            "${signal.remainingSeconds}s",
                             style: TextStyle(
                               color: statusColor,
-                              fontSize: compact ? 21 : 24,
+                              fontSize: compact ? 20 : 23,
                               fontWeight: FontWeight.w900,
                               height: 1.0,
+                              fontFeatures: const [FontFeature.tabularFigures()],
                             ),
                           ),
                           Text(
                             stateLabel,
                             style: TextStyle(
                               color: statusColor.withValues(alpha: 0.85),
-                              fontSize: 8,
+                              fontSize: 7.5,
                               fontWeight: FontWeight.bold,
                               letterSpacing: 0.8,
                             ),
@@ -217,12 +256,13 @@ class SignalCountdownCard extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        navProvider.tr("Target Speed"),
+                        "Next: $nextLabel (${signal.nextPhaseDuration}s)",
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.65),
-                          fontSize: 9,
+                          color: nextColor.withValues(alpha: 0.92),
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ],
@@ -232,41 +272,162 @@ class SignalCountdownCard extends StatelessWidget {
             ],
           ),
 
+          const SizedBox(height: 8),
+
+          // Live Phase Progress & Cycle Breakdown Bar
+          Row(
+            children: [
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: signal.phaseProgress,
+                    minHeight: 4.5,
+                    backgroundColor: Colors.white10,
+                    valueColor: AlwaysStoppedAnimation<Color>(statusColor),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                "${signal.roadClass.isNotEmpty ? '${signal.roadClass.toUpperCase()} · ' : ''}Cycle ${signal.totalCycleSeconds}s",
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.6),
+                  fontSize: 9,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+
           const SizedBox(height: 10),
 
-          // Live Independent Lane Signals (Left, Straight, Right)
+          // Live Independent Lane Signals & Permitted Movement Directions
           if (signal.laneSignals.isNotEmpty)
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
               decoration: BoxDecoration(
                 color: Colors.black.withValues(alpha: 0.42),
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: Colors.white10),
               ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: signal.laneSignals.map((laneSig) {
-                  final lColor = _stateColor(laneSig.state);
-                  IconData lIcon = Icons.arrow_upward_rounded;
-                  if (laneSig.laneName.contains("Left")) lIcon = Icons.turn_left_rounded;
-                  if (laneSig.laneName.contains("Right")) lIcon = Icons.turn_right_rounded;
-
-                  return Row(
-                    mainAxisSize: MainAxisSize.min,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
                     children: [
-                      Icon(lIcon, color: lColor, size: 15),
-                      const SizedBox(width: 4),
-                      Text(
-                        "${laneSig.remainingSeconds}s",
-                        style: TextStyle(
-                          color: lColor,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 12,
+                      Flexible(
+                        child: Text(
+                          navProvider.tr("ALLOWED DIRECTIONS").toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.55),
+                            fontSize: 8.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.7,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: (signal.permittedGreenLanes.isNotEmpty
+                                    ? AppTheme.neonGreen
+                                    : statusColor)
+                                .withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            signal.permittedMovementSummary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: signal.permittedGreenLanes.isNotEmpty
+                                  ? AppTheme.neonGreen
+                                  : statusColor,
+                              fontSize: 8.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
                         ),
                       ),
                     ],
-                  );
-                }).toList(),
+                  ),
+                  const SizedBox(height: 7),
+                  Row(
+                    children: signal.laneSignals.map((laneSig) {
+                      final lColor = _stateColor(laneSig.state);
+                      final isGo = laneSig.state == SignalLightState.green;
+                      IconData lIcon = Icons.arrow_upward_rounded;
+                      String shortLabel = 'Thru';
+                      if (laneSig.laneName.contains("Left")) {
+                        lIcon = Icons.turn_left_rounded;
+                        shortLabel = 'Left';
+                      } else if (laneSig.laneName.contains("Right")) {
+                        lIcon = Icons.turn_right_rounded;
+                        shortLabel = 'Right';
+                      }
+
+                      return Expanded(
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: isGo
+                                ? AppTheme.neonGreen.withValues(alpha: 0.14)
+                                : Colors.white.withValues(alpha: 0.04),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: isGo
+                                  ? AppTheme.neonGreen.withValues(alpha: 0.7)
+                                  : lColor.withValues(alpha: 0.25),
+                            ),
+                          ),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(lIcon, color: lColor, size: 15),
+                                const SizedBox(width: 4),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      shortLabel,
+                                      style: TextStyle(
+                                        color: Colors.white.withValues(alpha: isGo ? 0.95 : 0.6),
+                                        fontSize: 8.5,
+                                        fontWeight: FontWeight.w700,
+                                        height: 1.0,
+                                      ),
+                                    ),
+                                    Text(
+                                      "${laneSig.remainingSeconds}s",
+                                      style: TextStyle(
+                                        color: lColor,
+                                        fontWeight: FontWeight.w900,
+                                        fontSize: 11.5,
+                                        height: 1.1,
+                                        fontFeatures: const [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ],
               ),
             ),
 
@@ -312,6 +473,7 @@ class SignalCountdownCard extends StatelessWidget {
                                 color: c,
                                 fontWeight: FontWeight.w900,
                                 fontSize: 12,
+                                fontFeatures: const [FontFeature.tabularFigures()],
                               ),
                             ),
                           ],

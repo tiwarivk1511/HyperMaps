@@ -1,6 +1,6 @@
 {
-    "name": "hyper_maps",
-    "short_name": "hyper_maps",
+    "name": "HyperMaps",
+    "short_name": "HyperMaps",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

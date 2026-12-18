@@ -129,64 +129,72 @@ class PermissionsDialog extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        TextButton(
-                          onPressed: navProvider.dismissPermissionsDialog,
-                          child: Text(
-                            navProvider.tr("Continue"),
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontWeight: FontWeight.bold,
+                    SizedBox(
+                      width: double.infinity,
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          TextButton(
+                            onPressed: navProvider.dismissPermissionsDialog,
+                            child: Text(
+                              navProvider.tr("Continue"),
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
-                        ),
-                        const Spacer(),
-                        ElevatedButton.icon(
-                          onPressed: navProvider.isRequestingPermissions
-                              ? null
-                              : navProvider.requestAllAppPermissions,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: navProvider.hasAllRequiredPermissions
-                                ? AppTheme.neonGreen
-                                : AppTheme.cyberBlue,
-                            foregroundColor: Colors.black,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
+                          ElevatedButton.icon(
+                            onPressed: navProvider.isRequestingPermissions
+                                ? null
+                                : navProvider.requestAllAppPermissions,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: navProvider.hasAllRequiredPermissions
+                                  ? AppTheme.neonGreen
+                                  : AppTheme.cyberBlue,
+                              foregroundColor: Colors.black,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
                             ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          icon: navProvider.isRequestingPermissions
-                              ? const SizedBox(
-                                  width: 15,
-                                  height: 15,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.black,
+                            icon: navProvider.isRequestingPermissions
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.black,
+                                    ),
+                                  )
+                                : Icon(
+                                    navProvider.hasAllRequiredPermissions
+                                        ? Icons.check_circle_rounded
+                                        : Icons.shield_rounded,
+                                    size: 17,
                                   ),
-                                )
-                              : Icon(
-                                  navProvider.hasAllRequiredPermissions
-                                      ? Icons.check_circle_rounded
-                                      : Icons.shield_rounded,
-                                  size: 17,
-                                ),
-                          label: Text(
-                            navProvider.tr(
-                              navProvider.hasAllRequiredPermissions
-                                  ? "All Permissions Active"
-                                  : "Allow All Permissions",
-                            ),
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w900,
-                              fontSize: 12,
+                            label: Text(
+                              navProvider.tr(
+                                navProvider.hasAllRequiredPermissions
+                                    ? "All Permissions Active"
+                                    : "Allow All Permissions",
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w900,
+                                fontSize: 12,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),

@@ -33,7 +33,7 @@ class VoiceBroadcastBanner extends StatelessWidget {
       duration: const Duration(milliseconds: 260),
       child: Container(
         key: ValueKey('${announcement.timestamp.millisecondsSinceEpoch}_${announcement.text}'),
-        constraints: const BoxConstraints(maxWidth: 420),
+        constraints: const BoxConstraints(maxWidth: 440),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: AppTheme.glassCardDecoration(
           glowColor: color,
@@ -43,7 +43,13 @@ class VoiceBroadcastBanner extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.record_voice_over_rounded, color: color, size: 17),
+            Icon(
+              navProvider.audioService.isSpeaking
+                  ? Icons.graphic_eq_rounded
+                  : Icons.record_voice_over_rounded,
+              color: color,
+              size: 18,
+            ),
             const SizedBox(width: 8),
             Flexible(
               child: Text(
@@ -59,11 +65,28 @@ class VoiceBroadcastBanner extends StatelessWidget {
             ),
             const SizedBox(width: 6),
             InkWell(
+              onTap: navProvider.audioService.replayLatestAnnouncement,
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.all(2),
+                child: Icon(
+                  Icons.volume_up_rounded,
+                  color: color,
+                  size: 16,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            InkWell(
               onTap: navProvider.audioService.clearAnnouncement,
-              child: Icon(
-                Icons.close_rounded,
-                color: Colors.white.withValues(alpha: 0.6),
-                size: 16,
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.all(2),
+                child: Icon(
+                  Icons.close_rounded,
+                  color: Colors.white.withValues(alpha: 0.6),
+                  size: 16,
+                ),
               ),
             ),
           ],

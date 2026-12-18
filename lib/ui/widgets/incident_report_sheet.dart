@@ -16,7 +16,7 @@ class IncidentReportSheet extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        if (activeAlert != null)
+        if (activeAlert != null && !activeAlert.type.isDiversionOrClosure)
           Container(
             width: 310,
             margin: const EdgeInsets.only(bottom: 8),
@@ -70,7 +70,7 @@ class IncidentReportSheet extends StatelessWidget {
           ),
         if (navProvider.showIncidentPicker)
           Container(
-            width: 300,
+            width: 310,
             padding: const EdgeInsets.all(12),
             decoration: AppTheme.glassCardDecoration(
               glowColor: AppTheme.neonAmber,
@@ -103,18 +103,18 @@ class IncidentReportSheet extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 GridView.count(
-                  crossAxisCount: 3,
+                  crossAxisCount: 4,
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
                   mainAxisSpacing: 6,
                   crossAxisSpacing: 6,
-                  childAspectRatio: 1.15,
+                  childAspectRatio: 0.96,
                   children: IncidentType.values.map((type) {
                     return InkWell(
                       onTap: () => navProvider.reportIncident(type),
                       borderRadius: BorderRadius.circular(10),
                       child: Container(
-                        padding: const EdgeInsets.all(6),
+                        padding: const EdgeInsets.all(4),
                         decoration: BoxDecoration(
                           color: type.color.withValues(alpha: 0.14),
                           borderRadius: BorderRadius.circular(10),
@@ -123,15 +123,15 @@ class IncidentReportSheet extends StatelessWidget {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(type.icon, color: type.color, size: 20),
-                            const SizedBox(height: 4),
+                            Icon(type.icon, color: type.color, size: 18),
+                            const SizedBox(height: 3),
                             Text(
-                              type.label.split(' ').first,
+                              type.label.split(' ').last,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 10,
+                                fontSize: 9.5,
                                 fontWeight: FontWeight.bold,
                               ),
                             ),

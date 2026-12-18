@@ -84,12 +84,26 @@ extension AppPermissionStatusMeta on AppPermissionStatus {
 }
 
 class PermissionsService {
+  final Future<Map<String, dynamic>?> Function()? _loadStore;
+  final Future<void> Function(Map<String, dynamic>)? _saveStore;
+
+  PermissionsService({
+    Future<Map<String, dynamic>?> Function()? loadStore,
+    Future<void> Function(Map<String, dynamic>)? saveStore,
+  })  : _loadStore = loadStore,
+        _saveStore = saveStore;
+
   final Map<AppPermissionType, AppPermissionStatus> _statuses = {
     AppPermissionType.location: AppPermissionStatus.unknown,
     AppPermissionType.notifications: AppPermissionStatus.unknown,
     AppPermissionType.microphone: AppPermissionStatus.unknown,
     AppPermissionType.storageExport: AppPermissionStatus.unknown,
   };
+
+  bool _hasPromptedOnce = false;
+  bool _restoredFromStore = false;
+
+  bool get hasPromptedOnce => _hasPromptedOnce;
 
   Map<AppPermissionType, AppPermissionStatus> get statuses =>
       Map.unmodifiable(_statuses);
@@ -104,57 +118,113 @@ class PermissionsService {
   bool get hasLocationPermission =>
       _statuses[AppPermissionType.location] == AppPermissionStatus.granted;
 
+  Future<void> _restorePersistedState() async {
+    if (_restoredFromStore) return;
+    _restoredFromStore = true;
+    try {
+      final data = await (_loadStore?.call() ?? platform.loadPersistedPermissionsState());
+      if (data == null) return;
+      _hasPromptedOnce = data['hasPromptedOnce'] == true;
+      final rawStatuses = data['statuses'];
+      if (rawStatuses is Map) {
+        for (final type in AppPermissionType.values) {
+          final rawVal = rawStatuses[type.name]?.toString();
+          if (rawVal == null) continue;
+          final parsed = AppPermissionStatus.values.where((s) => s.name == rawVal).firstOrNull;
+          if (parsed != null && parsed != AppPermissionStatus.unknown) {
+            _statuses[type] = parsed;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistState() async {
+    try {
+      final payload = <String, dynamic>{
+        'hasPromptedOnce': _hasPromptedOnce,
+        'statuses': {
+          for (final entry in _statuses.entries) entry.key.name: entry.value.name,
+        },
+      };
+      if (_saveStore != null) {
+        await _saveStore(payload);
+      } else {
+        await platform.savePersistedPermissionsState(payload);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> markPromptedOnce() async {
+    _hasPromptedOnce = true;
+    await _restorePersistedState();
+    _hasPromptedOnce = true;
+    await _persistState();
+  }
+
   Future<Map<AppPermissionType, AppPermissionStatus>> checkAllPermissions() async {
+    await _restorePersistedState();
     _statuses[AppPermissionType.location] = await _checkLocationStatus();
 
     if (platform.isWebBrowser) {
       final notifState = await platform.checkWebNotificationPermission();
-      _statuses[AppPermissionType.notifications] = _mapWebState(notifState);
+      final mappedNotif = _mapWebState(notifState);
+      if (mappedNotif != AppPermissionStatus.unknown) {
+        _statuses[AppPermissionType.notifications] = mappedNotif;
+      }
 
       final micState = await platform.checkWebMicrophonePermission();
-      _statuses[AppPermissionType.microphone] = _mapWebState(micState);
+      final mappedMic = _mapWebState(micState);
+      if (mappedMic != AppPermissionStatus.unknown) {
+        _statuses[AppPermissionType.microphone] = mappedMic;
+      }
     }
 
     return statuses;
   }
 
   Future<AppPermissionStatus> requestPermission(AppPermissionType type) async {
+    await _restorePersistedState();
+    late final AppPermissionStatus status;
     switch (type) {
       case AppPermissionType.location:
-        final status = await _requestLocationStatus();
-        _statuses[type] = status;
-        return status;
+        status = await _requestLocationStatus();
+        break;
 
       case AppPermissionType.notifications:
         if (platform.isWebBrowser) {
           final res = await platform.requestWebNotificationPermission();
-          final status = _mapWebState(res);
-          _statuses[type] = status;
-          return status;
+          status = _mapWebState(res);
+        } else {
+          status = AppPermissionStatus.granted;
         }
-        _statuses[type] = AppPermissionStatus.granted;
-        return AppPermissionStatus.granted;
+        break;
 
       case AppPermissionType.microphone:
         if (platform.isWebBrowser) {
           final res = await platform.requestWebMicrophonePermission();
-          final status = _mapWebState(res);
-          _statuses[type] = status;
-          return status;
+          status = _mapWebState(res);
+        } else {
+          status = AppPermissionStatus.granted;
         }
-        _statuses[type] = AppPermissionStatus.granted;
-        return AppPermissionStatus.granted;
+        break;
 
       case AppPermissionType.storageExport:
-        _statuses[type] = AppPermissionStatus.granted;
-        return AppPermissionStatus.granted;
+        status = AppPermissionStatus.granted;
+        break;
     }
+    _statuses[type] = status;
+    _hasPromptedOnce = true;
+    await _persistState();
+    return status;
   }
 
   Future<Map<AppPermissionType, AppPermissionStatus>> requestAllPermissions() async {
     for (final type in AppPermissionType.values) {
       await requestPermission(type);
     }
+    _hasPromptedOnce = true;
+    await _persistState();
     return statuses;
   }
 
@@ -166,20 +236,44 @@ class PermissionsService {
   }
 
   Future<LatLng?> fetchCurrentGpsPosition() async {
+    if (isTestEnvironment) return null;
     try {
       final status = await _checkLocationStatus();
       _statuses[AppPermissionType.location] = status;
       if (!status.isGranted) return null;
 
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 8),
-        ),
-      );
-      return LatLng(position.latitude, position.longitude);
+      try {
+        final position = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.bestForNavigation,
+            timeLimit: Duration(seconds: 8),
+          ),
+        );
+        return LatLng(position.latitude, position.longitude);
+      } catch (_) {
+        if (!isWeb) {
+          final lastKnown = await Geolocator.getLastKnownPosition();
+          if (lastKnown != null) {
+            return LatLng(lastKnown.latitude, lastKnown.longitude);
+          }
+        }
+        return null;
+      }
     } catch (_) {
       return null;
+    }
+  }
+
+  Stream<Position> watchPositionStream() {
+    try {
+      return Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+          distanceFilter: 0,
+        ),
+      );
+    } catch (_) {
+      return const Stream<Position>.empty();
     }
   }
 
