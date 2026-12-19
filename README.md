@@ -20,6 +20,30 @@ To install and run **HyperMaps** smoothly on Windows PC, your system should meet
 
 ---
 
+## 💻 WinGet & CLI Installation Commands
+
+You can download and install **HyperMaps** directly from the Windows Terminal / PowerShell CLI using **WinGet**:
+
+### Option 1: Direct WinGet Manifest Installation (Online)
+Run this command in PowerShell or Windows Terminal to install directly from the remote repository manifest:
+```powershell
+winget install --manifest https://raw.githubusercontent.com/tiwarivk1511/HyperMaps/main/tools/winget/HyperMaps.yaml
+```
+
+### Option 2: Local Manifest Installation (from Repository Root)
+If you have cloned the repository, run:
+```powershell
+winget install --manifest tools/winget/HyperMaps.yaml
+```
+
+### Option 3: One-Liner PowerShell Download & Silent Install (`.msi`)
+Download the `.msi` installer binary and trigger silent installation in one command:
+```powershell
+powershell -Command "Invoke-WebRequest -Uri 'https://github.com/tiwarivk1511/HyperMaps/raw/main/dist/HyperMaps-v1.0.0.msi' -OutFile 'HyperMaps-v1.0.0.msi'; msiexec /i HyperMaps-v1.0.0.msi /qb"
+```
+
+---
+
 ## Key Features
 
 - **GeoJSON & Polydata Live Traffic Signals**
@@ -63,7 +87,9 @@ hyper_maps/
 │   ├── build_installer.ps1                # Inno Setup .exe installer generator script
 │   ├── hyper_maps.wxs                     # WiX Toolset XML configuration for MSI package
 │   ├── setup_wix.ps1                      # WiX standalone binaries downloader
-│   └── build_msi.ps1                      # WiX .msi installer generator script
+│   ├── build_msi.ps1                      # WiX .msi installer generator script
+│   └── winget/
+│       └── HyperMaps.yaml                 # WinGet package manifest specification
 ├── backend/                               # Optional FastAPI + PostGIS nearby-places spatial API
 │   ├── app/                               # main.py, db.py, cache.py, ranking.py, models.py
 │   ├── migrations/                        # SQL schema migrations

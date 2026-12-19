@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: HyperMaps.HyperMaps
+PackageVersion: 1.0.0
+PackageLocale: en-US
+PackageName: HyperMaps
+Publisher: HyperMaps
+Author: HyperMaps Team
+License: MIT
+ShortDescription: Global real-time navigation, live traffic & signal countdowns, architectural 3D city rendering
+PackageUrl: https://github.com/tiwarivk1511/HyperMaps
+Installers:
+  - Architecture: x64
+    InstallerType: msi
+    InstallerUrl: https://github.com/tiwarivk1511/HyperMaps/raw/main/dist/HyperMaps-v1.0.0.msi
+    InstallerSha256: 997F0FD3AC65274901175B7F92CAC517208144DE83C5EDD11AD7060DD2A76EF9
+    ProductCode: '{D37F8E32-6A1B-4C91-897F-8534C19A6372}'
+ManifestType: singleton
+ManifestVersion: 1.6.0
