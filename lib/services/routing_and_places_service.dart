@@ -15,6 +15,9 @@ import '../models/toll_plaza.dart';
 import '../models/traffic_signal.dart';
 import 'osm_overpass_service.dart';
 import 'simulation_service.dart';
+import 'tile_http_client_stub.dart'
+    if (dart.library.io) 'tile_http_client_io.dart'
+    if (dart.library.js_interop) 'tile_http_client_web.dart';
 
 class PlaceSuggestion {
   final String id;
@@ -107,7 +110,7 @@ class PlaceSuggestion {
 }
 
 class RoutingAndPlacesService {
-  static final http.Client _client = http.Client();
+  static final http.Client _client = createTileHttpClient();
   static final Map<String, List<NavigationRoute>> _routeCache = {};
   static final Map<String, List<PlaceSuggestion>> _searchCache = {};
 
@@ -218,6 +221,209 @@ class RoutingAndPlacesService {
       poly.add(LatLng(lat / factor, lng / factor));
     }
     return poly;
+  }
+
+  /// Encodes a list of coordinates into Google/OSRM Encoded Polyline format (precision 5 or 6).
+  static String encodePolyline(List<LatLng> points, {int precision = 5}) {
+    if (points.isEmpty) return '';
+    final factor = pow(10, precision);
+    final buffer = StringBuffer();
+    int prevLat = 0;
+    int prevLng = 0;
+
+    void writeSigned(int value) {
+      int v = value < 0 ? ~(value << 1) : (value << 1);
+      while (v >= 0x20) {
+        buffer.writeCharCode((0x20 | (v & 0x1f)) + 63);
+        v >>= 5;
+      }
+      buffer.writeCharCode(v + 63);
+    }
+
+    for (final pt in points) {
+      final lat = (pt.latitude * factor).round();
+      final lng = (pt.longitude * factor).round();
+      writeSigned(lat - prevLat);
+      writeSigned(lng - prevLng);
+      prevLat = lat;
+      prevLng = lng;
+    }
+    return buffer.toString();
+  }
+
+  static final Map<String, ({List<LatLng> points, double distanceMeters, double durationSeconds})>
+      _lightningPolylineCache = {};
+
+  /// Races `Completer` across multiple OSRM/OSM routing mirror calls, returning the first
+  /// non-null result immediately for lightning wayfinding latency.
+  static Future<T?> _raceFirstNonNull<T>(List<Future<T?>> futures) async {
+    if (futures.isEmpty) return null;
+    final completer = Completer<T?>();
+    int remaining = futures.length;
+    for (final f in futures) {
+      f.then((val) {
+        remaining--;
+        if (!completer.isCompleted && val != null) {
+          completer.complete(val);
+        } else if (!completer.isCompleted && remaining == 0) {
+          completer.complete(null);
+        }
+      }).catchError((_) {
+        remaining--;
+        if (!completer.isCompleted && remaining == 0) {
+          completer.complete(null);
+        }
+      });
+    }
+    return completer.future;
+  }
+
+  /// Normalizes OSRM GeoJSON or Encoded Polyline/Polyline6 `geometry` fields into a
+  /// canonical GeoJSON `LineString` map and returns the decoded `LatLng` coordinates.
+  static List<LatLng> _normalizeRouteGeometry(
+    Map<String, dynamic> routeJson, {
+    int defaultPolylinePrecision = 6,
+  }) {
+    final geom = routeJson['geometry'];
+    if (geom is Map<String, dynamic>) {
+      return parseGeoJsonCoordinates(geom['coordinates']);
+    }
+    if (geom is String && geom.isNotEmpty) {
+      final pts = decodeEncodedPolyline(geom, precision: defaultPolylinePrecision);
+      routeJson['geometry'] = {
+        'type': 'LineString',
+        'coordinates': pts.map((p) => [p.longitude, p.latitude]).toList(),
+      };
+      return pts;
+    }
+    return const [];
+  }
+
+  /// Queries a single OSRM/FOSSGIS routing endpoint and normalizes its geometry to GeoJSON.
+  static Future<List<Map<String, dynamic>>?> _fetchOsrmMirrorRoutes({
+    required Uri uri,
+    required int polylinePrecision,
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    try {
+      final resp = await _client
+          .get(uri, headers: const {'User-Agent': 'HyperMaps/3.0'})
+          .timeout(timeout);
+      if (resp.statusCode != 200 || resp.body.isEmpty) return null;
+      final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+      final rawRoutes = decoded['routes'] as List<dynamic>?;
+      if (rawRoutes == null || rawRoutes.isEmpty) return null;
+      final normalized = <Map<String, dynamic>>[];
+      for (final item in rawRoutes.whereType<Map<String, dynamic>>()) {
+        final copy = Map<String, dynamic>.from(item);
+        final pts = _normalizeRouteGeometry(copy, defaultPolylinePrecision: polylinePrecision);
+        if (pts.length >= 2) {
+          normalized.add(copy);
+        }
+      }
+      return normalized.isEmpty ? null : normalized;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Fast hedged multi-source street/foot/cycle corridor snapper returning GeoJSON-decoded
+  /// coordinates & Polyline6 metrics for Walk, Transit, & alternate wayfinding.
+  static Future<({List<LatLng> points, double distanceMeters, double durationSeconds})?>
+      fetchLightningRoadPolyline(
+    LatLng from,
+    LatLng to, {
+    String profile = 'driving',
+    LatLng? via,
+  }) async {
+    final pts = via == null ? [from, to] : [from, via, to];
+    final coordStr = pts.map((w) => '${w.longitude},${w.latitude}').join(';');
+    final key = '$profile|$coordStr';
+    if (_lightningPolylineCache.containsKey(key)) {
+      return _lightningPolylineCache[key]!;
+    }
+
+    final fossgisProfile = profile == 'bike'
+        ? 'bike'
+        : (profile == 'foot' ? 'foot' : 'car');
+    final osrmUri = Uri.https(
+      'router.project-osrm.org',
+      '/route/v1/$profile/$coordStr',
+      const {'overview': 'full', 'geometries': 'geojson'},
+    );
+    final fossgisUri = Uri.https(
+      'routing.openstreetmap.de',
+      '/routed-$fossgisProfile/route/v1/driving/$coordStr',
+      const {'overview': 'full', 'geometries': 'polyline6'},
+    );
+
+    final routes = await _raceFirstNonNull<List<Map<String, dynamic>>>([
+      _fetchOsrmMirrorRoutes(
+        uri: osrmUri,
+        polylinePrecision: 5,
+        timeout: const Duration(milliseconds: 3600),
+      ),
+      _fetchOsrmMirrorRoutes(
+        uri: fossgisUri,
+        polylinePrecision: 6,
+        timeout: const Duration(milliseconds: 3600),
+      ),
+    ]);
+    if (routes == null || routes.isEmpty) return null;
+
+    final first = routes.first;
+    final geom = first['geometry'] as Map<String, dynamic>;
+    final coords = parseGeoJsonCoordinates(geom['coordinates']);
+    if (coords.length < 2) return null;
+
+    final result = (
+      points: coords,
+      distanceMeters: (first['distance'] as num?)?.toDouble() ?? 0.0,
+      durationSeconds: (first['duration'] as num?)?.toDouble() ?? 0.0,
+    );
+    if (_lightningPolylineCache.length > 80) {
+      _lightningPolylineCache.remove(_lightningPolylineCache.keys.first);
+    }
+    _lightningPolylineCache[key] = result;
+    return result;
+  }
+
+  /// Builds an RFC-7946 GeoJSON FeatureCollection covering all candidate routes (primary +
+  /// shortest/fastest alternates) with both GeoJSON `LineString` coordinates and Encoded Polylines.
+  static Map<String, dynamic> buildRoutesGeoJsonFeatureCollection(
+    List<NavigationRoute> routes, {
+    String? activeRouteId,
+  }) {
+    final features = <Map<String, dynamic>>[];
+    for (int i = 0; i < routes.length; i++) {
+      final r = routes[i];
+      final pts = r.allPoints;
+      if (pts.length < 2) continue;
+      features.add({
+        'type': 'Feature',
+        'id': r.id,
+        'properties': {
+          'route_id': r.id,
+          'rank': i,
+          'name': r.name,
+          'badge': r.routeBadge,
+          'is_active': r.id == activeRouteId || (activeRouteId == null && i == 0),
+          'travel_mode': r.travelMode.name,
+          'distance_km': r.totalDistanceKm,
+          'duration_mins': r.totalDurationMins,
+          'encoded_polyline': encodePolyline(pts, precision: 5),
+          'encoded_polyline6': encodePolyline(pts, precision: 6),
+        },
+        'geometry': {
+          'type': 'LineString',
+          'coordinates': pts.map((p) => [p.longitude, p.latitude]).toList(),
+        },
+      });
+    }
+    return {
+      'type': 'FeatureCollection',
+      'features': features,
+    };
   }
 
   /// Exports an active [NavigationRoute] (road geometry, signals, diversions/closures, radars & tolls)
@@ -350,59 +556,176 @@ class RoutingAndPlacesService {
         .join(' ');
   }
 
+  static String _normalizeSearchQuery(String raw) {
+    return raw
+        .trim()
+        .replaceAll(
+          RegExp(r'\b(near me|nearby|around me|in my area|closest|nearest)\b', caseSensitive: false),
+          ' ',
+        )
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  static bool _isPureCategorySearchTerm(String cleanLower) {
+    const pureTerms = {
+      'petrol', 'fuel', 'diesel', 'cng', 'gas station', 'petrol pump', 'pump',
+      'ev', 'ev charger', 'ev charging', 'charging', 'charging station',
+      'cafe', 'coffee', 'tea', 'chai', 'restaurant', 'food', 'dhaba',
+      'hospital', 'clinic', 'doctor', 'medical', 'pharmacy', 'chemist',
+      'parking', 'atm', 'bank', 'hotel', 'lodge', 'resort',
+      'metro', 'metro station', 'railway', 'railway station', 'train station', 'bus stand',
+      'mall', 'shopping', 'market', 'supermarket', 'park', 'temple', 'school', 'college',
+    };
+    return pureTerms.contains(cleanLower);
+  }
+
+  static bool _isOneEditMatch(String a, String b) {
+    if (a == b) return true;
+    if ((a.length - b.length).abs() > 1) return false;
+    if (a.length < 5 || b.length < 5) return false;
+    int i = 0, j = 0, edits = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] == b[j]) {
+        i++;
+        j++;
+      } else {
+        edits++;
+        if (edits > 1) return false;
+        if (a.length > b.length) {
+          i++;
+        } else if (b.length > a.length) {
+          j++;
+        } else {
+          i++;
+          j++;
+        }
+      }
+    }
+    if (i < a.length || j < b.length) edits++;
+    return edits <= 1;
+  }
+
+  static ({bool exactWord, bool substring, bool fuzzy}) _matchTokenInText(
+    String token,
+    String text,
+    List<String> words,
+  ) {
+    if (words.contains(token)) {
+      return (exactWord: true, substring: true, fuzzy: true);
+    }
+    if (text.contains(token)) {
+      return (exactWord: false, substring: true, fuzzy: true);
+    }
+    if (token.length >= 5) {
+      for (final w in words) {
+        if (w.length >= 5 && _isOneEditMatch(w, token)) {
+          return (exactWord: false, substring: false, fuzzy: true);
+        }
+      }
+    }
+    return (exactWord: false, substring: false, fuzzy: false);
+  }
+
   static Future<List<PlaceSuggestion>> searchPlaces(
     String query, {
     LatLng? proximityCenter,
   }) async {
-    final q = query.trim();
-    if (q.isEmpty) {
+    final qRaw = query.trim();
+    if (qRaw.isEmpty) {
       return builtInGlobalPlaces
           .take(6)
           .map((p) => p.withDistanceFrom(proximityCenter))
           .toList();
     }
 
-    final coordHit = _tryParseCoordinates(q, proximityCenter);
+    final coordHit = _tryParseCoordinates(qRaw, proximityCenter);
     if (coordHit != null) {
       return [coordHit];
     }
 
+    final q = _normalizeSearchQuery(qRaw);
+    if (q.isEmpty) {
+      return const [];
+    }
+    final qLower = q.toLowerCase();
+    final isPureCategory = _isPureCategorySearchTerm(qLower);
+
     final cacheKey =
-        '${q.toLowerCase()}_${proximityCenter?.latitude.toStringAsFixed(2) ?? ''}_${proximityCenter?.longitude.toStringAsFixed(2) ?? ''}';
+        '${qRaw.toLowerCase()}_${proximityCenter?.latitude.toStringAsFixed(2) ?? ''}_${proximityCenter?.longitude.toStringAsFixed(2) ?? ''}';
     if (_searchCache.containsKey(cacheKey)) {
       return _searchCache[cacheKey]!;
     }
 
     final keywordFuture = proximityCenter != null
-        ? OsmOverpassService.fetchKeywordAndNamedPlaces(q, proximityCenter)
+        ? OsmOverpassService.fetchKeywordAndNamedPlaces(qRaw, proximityCenter)
         : Future.value(const <Map<String, dynamic>>[]);
 
     final results = await Future.wait([
+      _searchArcGisGeocoder(q, proximityCenter: proximityCenter),
       _searchPhoton(q, proximityCenter: proximityCenter),
       _searchNominatim(q, proximityCenter: proximityCenter),
       keywordFuture,
     ]);
 
     final combined = <PlaceSuggestion>[];
-    final seen = <String>{};
+    final indexByKey = <String, int>{};
 
-    void addUnique(PlaceSuggestion s) {
+    void addOrMergeUnique(PlaceSuggestion s) {
       final enriched = s.withDistanceFrom(proximityCenter);
       final key =
           '${enriched.title.toLowerCase().trim()}_${enriched.location.latitude.toStringAsFixed(3)}_${enriched.location.longitude.toStringAsFixed(3)}';
-      if (seen.add(key)) {
+      final existingIdx = indexByKey[key];
+      if (existingIdx == null) {
+        indexByKey[key] = combined.length;
         combined.add(enriched);
+      } else {
+        final cur = combined[existingIdx];
+        combined[existingIdx] = PlaceSuggestion(
+          id: cur.id,
+          title: cur.title,
+          subtitle: cur.subtitle.length >= enriched.subtitle.length
+              ? cur.subtitle
+              : enriched.subtitle,
+          location: cur.location,
+          categoryLabel: cur.categoryLabel != 'Place'
+              ? cur.categoryLabel
+              : enriched.categoryLabel,
+          distanceKm: cur.distanceKm ?? enriched.distanceKm,
+          fullAddress: (cur.fullAddress ?? '').length >= (enriched.fullAddress ?? '').length
+              ? cur.fullAddress
+              : enriched.fullAddress,
+          phone: cur.phone ?? enriched.phone,
+          website: cur.website ?? enriched.website,
+          email: cur.email ?? enriched.email,
+          operatorName: cur.operatorName ?? enriched.operatorName,
+          openingHours: cur.openingHours ?? enriched.openingHours,
+          rating: cur.rating ?? enriched.rating,
+          reviewCount: cur.reviewCount ?? enriched.reviewCount,
+          etaMinutes: cur.etaMinutes ?? enriched.etaMinutes,
+          isOpenNow: cur.isOpenNow ?? enriched.isOpenNow,
+          osmKey: cur.osmKey ?? enriched.osmKey,
+          osmValue: cur.osmValue ?? enriched.osmValue,
+          osmType: cur.osmType ?? enriched.osmType,
+          osmId: cur.osmId ?? enriched.osmId,
+          imageUrls: cur.imageUrls.isNotEmpty ? cur.imageUrls : enriched.imageUrls,
+          wikipediaTag: cur.wikipediaTag ?? enriched.wikipediaTag,
+          wikidataTag: cur.wikidataTag ?? enriched.wikidataTag,
+          reviews: cur.reviews.isNotEmpty ? cur.reviews : enriched.reviews,
+          polygonPoints:
+              cur.polygonPoints.isNotEmpty ? cur.polygonPoints : enriched.polygonPoints,
+        );
       }
     }
 
     // 1. Live OSM local businesses, companies, spots, cafes & address matches around user
-    final osmKw = results[2] as List<Map<String, dynamic>>;
+    final osmKw = results[3] as List<Map<String, dynamic>>;
     for (final raw in osmKw) {
       final loc = raw['location'] as LatLng;
       final distKm = proximityCenter != null
           ? SimulationService.calculateDistanceMeters(proximityCenter, loc) / 1000.0
           : null;
-      addUnique(
+      addOrMergeUnique(
         PlaceSuggestion(
           id: raw['id'].toString(),
           title: raw['title'].toString(),
@@ -422,16 +745,18 @@ class RoutingAndPlacesService {
       );
     }
 
-    // 2. Photon & Nominatim global + local biased results
-    for (final p in results[0] as List<PlaceSuggestion>) {
-      addUnique(p);
+    // 2. ArcGIS World Geocoder, Photon & Nominatim results
+    for (final a in results[0] as List<PlaceSuggestion>) {
+      addOrMergeUnique(a);
     }
-    for (final n in results[1] as List<PlaceSuggestion>) {
-      addUnique(n);
+    for (final p in results[1] as List<PlaceSuggestion>) {
+      addOrMergeUnique(p);
+    }
+    for (final n in results[2] as List<PlaceSuggestion>) {
+      addOrMergeUnique(n);
     }
 
-    // 3. Curated landmark matches if query matches
-    final qLower = q.toLowerCase();
+    // 3. Curated landmark matches only when query explicitly matches them
     final tokens = qLower
         .split(RegExp(r'[\s,]+'))
         .map((t) => t.trim())
@@ -440,66 +765,202 @@ class RoutingAndPlacesService {
 
     for (final local in builtInGlobalPlaces) {
       final hay = '${local.title} ${local.subtitle}'.toLowerCase();
+      final hayWords =
+          hay.split(RegExp(r'[^a-z0-9]+')).where((w) => w.isNotEmpty).toList();
       if (hay.contains(qLower) ||
-          (tokens.isNotEmpty && tokens.every((t) => hay.contains(t)))) {
-        addUnique(local);
+          (tokens.isNotEmpty &&
+              tokens.every((t) => _matchTokenInText(t, hay, hayWords).fuzzy))) {
+        addOrMergeUnique(local);
       }
     }
 
-    // Multi-token relevance + proximity ranking for companies, spots, cafes & addresses
-    double scorePlace(PlaceSuggestion s) {
-      final titleL = s.title.toLowerCase();
+    ({double score, int titleHits, int anyHits}) evaluatePlace(PlaceSuggestion s) {
+      final titleL = s.title.toLowerCase().trim();
       final subL = s.subtitle.toLowerCase();
       final addrL = (s.fullAddress ?? '').toLowerCase();
       final catL = s.categoryLabel.toLowerCase();
       final fullHay = '$titleL $subL $addrL $catL';
+      final titleWords = titleL.split(RegExp(r'[^a-z0-9]+')).where((w) => w.isNotEmpty).toList();
+      final allWords = fullHay.split(RegExp(r'[^a-z0-9]+')).where((w) => w.isNotEmpty).toList();
 
       double score = 0;
       if (titleL == qLower) {
-        score += 220;
+        score += 320;
       } else if (titleL.startsWith(qLower)) {
-        score += 170;
+        score += 240;
       } else if (titleL.contains(qLower)) {
-        score += 125;
-      } else if (fullHay.contains(qLower)) {
-        score += 85;
+        score += 180;
+      } else if (addrL.contains(qLower) || subL.contains(qLower)) {
+        score += 95;
       }
 
+      int titleHits = 0;
+      int anyHits = 0;
       if (tokens.isNotEmpty) {
-        int titleTokenHits = 0;
-        int anyTokenHits = 0;
         for (final t in tokens) {
-          if (titleL.contains(t)) titleTokenHits++;
-          if (fullHay.contains(t)) anyTokenHits++;
+          final tm = _matchTokenInText(t, titleL, titleWords);
+          final fm = _matchTokenInText(t, fullHay, allWords);
+          if (tm.fuzzy) {
+            titleHits++;
+            score += tm.exactWord ? 52.0 : (tm.substring ? 34.0 : 22.0);
+          }
+          if (fm.fuzzy) {
+            anyHits++;
+            score += fm.exactWord ? 24.0 : (fm.substring ? 14.0 : 10.0);
+          }
         }
-        score += titleTokenHits * 34.0;
-        score += anyTokenHits * 20.0;
-        if (anyTokenHits == tokens.length) {
-          score += 55.0; // Bonus when all words match across name + address
+        if (titleHits == tokens.length) {
+          score += 150.0;
+        } else if (anyHits == tokens.length) {
+          score += 90.0;
         }
       }
 
-      // Local proximity bonus (smooth decay so nearby cafes/companies/addresses rank high)
-      final distKm = s.distanceKm;
-      if (distKm != null) {
-        score += 36.0 / (1.0 + distKm / 15.0);
+      if (isPureCategory && (catL.contains(qLower) || fullHay.contains(qLower))) {
+        score += 80.0;
+        anyHits = max(anyHits, 1);
       }
-      return score;
+
+      // Disambiguate specific named places from broad City/District/Road containers
+      final bool isBroadContainer = _isRoadOrAdminSuggestion(s) ||
+          catL == 'city' ||
+          catL == 'state' ||
+          catL == 'county' ||
+          catL == 'area / locality';
+      if (!isPureCategory &&
+          tokens.length >= 2 &&
+          isBroadContainer &&
+          titleHits < tokens.length) {
+        score -= 110.0;
+      }
+
+      // Only add local distance boost when the item actually matched the query!
+      final distKm = s.distanceKm;
+      if (distKm != null && (anyHits > 0 || isPureCategory)) {
+        score += 34.0 / (1.0 + distKm / 12.0);
+      }
+
+      return (score: score, titleHits: titleHits, anyHits: anyHits);
     }
 
-    combined.sort((a, b) {
-      final cmp = scorePlace(b).compareTo(scorePlace(a));
-      if (cmp != 0) return cmp;
-      return (a.distanceKm ?? 9999.0).compareTo(b.distanceKm ?? 9999.0);
-    });
+    final scoredEntries = combined.map((s) => (place: s, eval: evaluatePlace(s))).toList();
 
-    if (combined.isNotEmpty) {
+    // Strict Noise Gate: reject completely unrelated items (0 lexical overlap) on named queries
+    List<({PlaceSuggestion place, ({double score, int titleHits, int anyHits}) eval})> filtered =
+        isPureCategory
+            ? scoredEntries
+            : scoredEntries
+                .where((e) => e.eval.anyHits > 0 || e.eval.score >= 85.0)
+                .toList();
+
+    if (!isPureCategory && filtered.isNotEmpty) {
+      filtered.sort((a, b) {
+        final cmp = b.eval.score.compareTo(a.eval.score);
+        if (cmp != 0) return cmp;
+        return (a.place.distanceKm ?? 9999.0).compareTo(b.place.distanceKm ?? 9999.0);
+      });
+      final topEval = filtered.first.eval;
+      if (tokens.length >= 2 && topEval.anyHits == tokens.length) {
+        filtered = filtered
+            .where(
+              (e) =>
+                  e.eval.anyHits == tokens.length ||
+                  e.eval.score >= topEval.score * 0.52,
+            )
+            .toList();
+      }
+    } else {
+      filtered.sort((a, b) {
+        final cmp = b.eval.score.compareTo(a.eval.score);
+        if (cmp != 0) return cmp;
+        return (a.place.distanceKm ?? 9999.0).compareTo(b.place.distanceKm ?? 9999.0);
+      });
+    }
+
+    final finalResults = filtered.take(15).map((e) => e.place).toList();
+    if (finalResults.isNotEmpty) {
       if (_searchCache.length > 80) {
         _searchCache.remove(_searchCache.keys.first);
       }
-      _searchCache[cacheKey] = combined;
+      _searchCache[cacheKey] = finalResults;
     }
-    return combined;
+    return finalResults;
+  }
+
+  static Future<List<PlaceSuggestion>> _searchArcGisGeocoder(
+    String q, {
+    LatLng? proximityCenter,
+    int limit = 12,
+  }) async {
+    try {
+      final params = <String, String>{
+        'SingleLine': q,
+        'maxLocations': '$limit',
+        'outFields': 'PlaceName,Place_addr,Type,Phone,URL,City,Region,Postal',
+        'f': 'json',
+      };
+      if (proximityCenter != null) {
+        params['location'] =
+            '${proximityCenter.longitude.toStringAsFixed(4)},${proximityCenter.latitude.toStringAsFixed(4)}';
+      }
+      final uri = Uri.https(
+        'geocode.arcgis.com',
+        '/arcgis/rest/services/World/GeocodeServer/findAddressCandidates',
+        params,
+      );
+      final res = await _client
+          .get(uri, headers: const {'User-Agent': 'HyperMaps/3.0'})
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode != 200) return const [];
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map<String, dynamic>) return const [];
+      final candidates = decoded['candidates'] as List<dynamic>?;
+      if (candidates == null || candidates.isEmpty) return const [];
+
+      return candidates.map((raw) {
+        final c = raw as Map<String, dynamic>;
+        final locMap = c['location'] as Map<String, dynamic>? ?? const {};
+        final lat = (locMap['y'] as num?)?.toDouble() ?? 28.6129;
+        final lon = (locMap['x'] as num?)?.toDouble() ?? 77.2295;
+        final loc = LatLng(lat, lon);
+        final attrs = c['attributes'] as Map<String, dynamic>? ?? const {};
+
+        final placeName = (attrs['PlaceName'] ?? '').toString().trim();
+        final placeAddr = (attrs['Place_addr'] ?? c['address'] ?? '').toString().trim();
+        final rawType = (attrs['Type'] ?? '').toString().trim();
+        final title = placeName.isNotEmpty
+            ? placeName
+            : (placeAddr.isNotEmpty ? placeAddr.split(',').first.trim() : 'Location');
+        final subtitle = placeAddr.isNotEmpty
+            ? placeAddr
+            : [attrs['City'], attrs['Region'], attrs['Postal']]
+                .where((e) => e != null && e.toString().trim().isNotEmpty)
+                .join(', ');
+        final distKm = proximityCenter != null
+            ? SimulationService.calculateDistanceMeters(proximityCenter, loc) / 1000.0
+            : null;
+        final catLabel = _cleanCategoryLabel(null, rawType, rawType);
+        final phone = attrs['Phone']?.toString().trim();
+        final url = attrs['URL']?.toString().trim();
+
+        return PlaceSuggestion(
+          id: 'ARC_${title.hashCode.abs()}_${lat.toStringAsFixed(4)}_${lon.toStringAsFixed(4)}',
+          title: title,
+          subtitle: subtitle.isNotEmpty ? subtitle : title,
+          fullAddress: subtitle.isNotEmpty ? subtitle : title,
+          location: loc,
+          categoryLabel: catLabel,
+          distanceKm: distKm,
+          etaMinutes: distKm != null ? max(1, (distKm * 2.1).round()) : null,
+          phone: (phone != null && phone.isNotEmpty) ? phone : null,
+          website: (url != null && url.isNotEmpty) ? url : null,
+          osmKey: rawType.toLowerCase() == 'city' ? 'place' : null,
+          osmValue: rawType.isNotEmpty ? rawType.toLowerCase() : null,
+        );
+      }).toList();
+    } catch (_) {
+      return const [];
+    }
   }
 
   static bool _isRoadOrAdminSuggestion(PlaceSuggestion s) {
@@ -1074,11 +1535,11 @@ class RoutingAndPlacesService {
       final params = <String, String>{
         'q': q,
         'format': 'geojson',
-        'polygon_geojson': '1',
         'limit': '$limit',
         'addressdetails': '1',
         'extratags': '1',
         'namedetails': '1',
+        'accept-language': 'en',
         'dedupe': '1',
       };
       if (bounds != null) {
@@ -1240,135 +1701,203 @@ class RoutingAndPlacesService {
 
     try {
       final coordStr = waypoints.map((w) => '${w.longitude},${w.latitude}').join(';');
-      final queryParams = <String, String>{
+      final baseParams = <String, String>{
         'overview': 'full',
-        'geometries': 'geojson',
         'steps': 'true',
         'alternatives': '3',
         'annotations': 'speed,duration',
       };
       if (avoidTolls && travelMode.osrmProfile == 'driving') {
-        queryParams['exclude'] = 'toll';
+        baseParams['exclude'] = 'toll';
       }
 
-      final uriPrimary = Uri.https(
-        'router.project-osrm.org',
-        '/route/v1/${travelMode.osrmProfile}/$coordStr',
-        queryParams,
-      );
+      final fossgisProfile = travelMode.osrmProfile == 'bike'
+          ? 'bike'
+          : (travelMode.osrmProfile == 'foot' ? 'foot' : 'car');
 
-      http.Response? response;
-      try {
-        response = await _client
-            .get(uriPrimary, headers: const {'User-Agent': 'HyperMaps/3.0'})
-            .timeout(const Duration(seconds: 6));
-      } catch (_) {
-        response = null;
-      }
-
-      if (response == null || response.statusCode != 200) {
-        queryParams.remove('exclude');
-        final retryUri = Uri.https(
+      Future<List<Map<String, dynamic>>?> raceMirrors(Map<String, String> params) {
+        final osrmUri = Uri.https(
           'router.project-osrm.org',
           '/route/v1/${travelMode.osrmProfile}/$coordStr',
-          queryParams,
+          {...params, 'geometries': 'geojson'},
         );
-        try {
-          response = await _client
-              .get(retryUri, headers: const {'User-Agent': 'HyperMaps/3.0'})
-              .timeout(const Duration(seconds: 6));
-        } catch (_) {
-          response = null;
-        }
+        final fossgisUri = Uri.https(
+          'routing.openstreetmap.de',
+          '/routed-$fossgisProfile/route/v1/driving/$coordStr',
+          {...params, 'geometries': 'polyline6'},
+        );
+        return _raceFirstNonNull<List<Map<String, dynamic>>>([
+          _fetchOsrmMirrorRoutes(
+            uri: osrmUri,
+            polylinePrecision: 5,
+            timeout: const Duration(milliseconds: 5200),
+          ),
+          _fetchOsrmMirrorRoutes(
+            uri: fossgisUri,
+            polylinePrecision: 6,
+            timeout: const Duration(milliseconds: 5200),
+          ),
+        ]);
       }
 
-      if (response != null && response.statusCode == 200) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        final routesJson = (decoded['routes'] as List<dynamic>? ?? []);
-        if (routesJson.isNotEmpty) {
-          int fastestIdx = 0;
-          int shortestIdx = 0;
-          double minDur = double.infinity;
-          double minDist = double.infinity;
+      List<Map<String, dynamic>>? routesJson = await raceMirrors(baseParams);
+      if ((routesJson == null || routesJson.isEmpty) && baseParams.containsKey('exclude')) {
+        final retryParams = Map<String, String>.from(baseParams)..remove('exclude');
+        routesJson = await raceMirrors(retryParams);
+      }
 
-          for (int i = 0; i < routesJson.length && i < 3; i++) {
-            final r = routesJson[i] as Map<String, dynamic>;
-            final dur = (r['duration'] as num).toDouble();
-            final dist = (r['distance'] as num).toDouble();
-            if (dur < minDur) {
-              minDur = dur;
-              fastestIdx = i;
-            }
-            if (dist < minDist) {
-              minDist = dist;
-              shortestIdx = i;
-            }
-          }
-
-          final primaryGeom =
-              (routesJson.first as Map<String, dynamic>)['geometry'] as Map<String, dynamic>;
-          final primaryRawPts = parseGeoJsonCoordinates(primaryGeom['coordinates']);
-          final osmFeatures = await OsmOverpassService.fetchRealRouteFeatures(
-            routePoints: primaryRawPts,
-            steps: _extractOsrmSteps(
-              routesJson.first as Map<String, dynamic>,
-              primaryRawPts,
-              destinationName,
-            ),
-          );
-
-          final List<NavigationRoute> built = [];
-          if (travelMode == TravelMode.transit) {
-            final primaryRoute = routesJson.first as Map<String, dynamic>;
-            final transitRoutes = await _buildTransitRoutes(
-              baseRouteJson: primaryRoute,
-              origin: waypoints.first,
-              destination: waypoints.last,
-              originName: originName,
-              destinationName: destinationName,
-              osmFeatures: osmFeatures,
-            );
-            built.addAll(transitRoutes);
-          } else {
-            for (int i = 0; i < routesJson.length && i < 3; i++) {
-              String badge;
-              if (travelMode == TravelMode.evEco && i == 0) {
-                badge = 'EV Eco Sync';
-              } else if (travelMode == TravelMode.rideHailing && i == 0) {
-                badge = 'Ride-Hailing Live';
-              } else if (i == fastestIdx && i == shortestIdx) {
-                badge = 'Fastest & Shortest';
-              } else if (i == fastestIdx) {
-                badge = 'Fastest';
-              } else if (i == shortestIdx) {
-                badge = 'Shortest';
-              } else {
-                badge = 'Alternate ${i + 1}';
-              }
-
-              built.add(
-                _buildEnrichedRouteFromOsrm(
-                  routeJson: routesJson[i] as Map<String, dynamic>,
-                  index: i,
-                  badge: badge,
-                  originName: originName,
-                  destinationName: destinationName,
-                  travelMode: travelMode,
-                  osmFeatures: osmFeatures,
+      // Lightning Alternate Corridor Discovery: if only 1 route came back on >=1.2km road trips,
+      // probe perpendicular via-waypoints to expose a genuinely distinct shortest/alternate corridor.
+      if (routesJson != null &&
+          routesJson.length == 1 &&
+          waypoints.length == 2 &&
+          travelMode != TravelMode.transit) {
+        final primaryDist = (routesJson.first['distance'] as num).toDouble();
+        if (primaryDist >= 1200) {
+          final pGeom = routesJson.first['geometry'] as Map<String, dynamic>;
+          final pCoords = parseGeoJsonCoordinates(pGeom['coordinates']);
+          final pMid = pCoords.isNotEmpty
+              ? pCoords[pCoords.length ~/ 2]
+              : LatLng(
+                  (waypoints.first.latitude + waypoints.last.latitude) / 2,
+                  (waypoints.first.longitude + waypoints.last.longitude) / 2,
+                );
+          final dLat = waypoints.last.latitude - waypoints.first.latitude;
+          final dLon = waypoints.last.longitude - waypoints.first.longitude;
+          final span = sqrt(dLat * dLat + dLon * dLon);
+          if (span > 0.008) {
+            final offset = min(0.032, max(0.0045, span * 0.14));
+            final perpLat = -dLon / span * offset;
+            final perpLon = dLat / span * offset;
+            final baseMidLat = (waypoints.first.latitude + waypoints.last.latitude) * 0.5;
+            final baseMidLon = (waypoints.first.longitude + waypoints.last.longitude) * 0.5;
+            final altQueries = <Future<List<Map<String, dynamic>>?>>[];
+            for (final sign in const [1.0, -1.0]) {
+              final via = LatLng(baseMidLat + perpLat * sign, baseMidLon + perpLon * sign);
+              final altCoords =
+                  '${waypoints.first.longitude},${waypoints.first.latitude};${via.longitude},${via.latitude};${waypoints.last.longitude},${waypoints.last.latitude}';
+              final altUri = Uri.https(
+                'router.project-osrm.org',
+                '/route/v1/${travelMode.osrmProfile}/$altCoords',
+                const {
+                  'overview': 'full',
+                  'geometries': 'geojson',
+                  'steps': 'true',
+                  'annotations': 'speed,duration',
+                },
+              );
+              altQueries.add(
+                _fetchOsrmMirrorRoutes(
+                  uri: altUri,
+                  polylinePrecision: 5,
+                  timeout: const Duration(milliseconds: 2800),
                 ),
               );
             }
+            final altCandidate = await _raceFirstNonNull<List<Map<String, dynamic>>>(altQueries);
+            if (altCandidate != null && altCandidate.isNotEmpty) {
+              final altMap = altCandidate.first;
+              final altDist = (altMap['distance'] as num).toDouble();
+              final altPts = parseGeoJsonCoordinates(
+                (altMap['geometry'] as Map<String, dynamic>)['coordinates'],
+              );
+              final altMid = altPts.isNotEmpty ? altPts[altPts.length ~/ 2] : pMid;
+              final sepMeters = SimulationService.calculateDistanceMeters(pMid, altMid);
+              if (altPts.length >= 2 &&
+                  altDist <= primaryDist * 1.48 &&
+                  sepMeters >= 180.0) {
+                routesJson = [...routesJson, altMap];
+              }
+            }
           }
-
-          if (avoidTolls) {
-            built.sort((a, b) => a.tollCostUsd.compareTo(b.tollCostUsd));
-          }
-          if (_routeCache.length > 25) {
-            _routeCache.remove(_routeCache.keys.first);
-          }
-          _routeCache[cacheKey] = built;
-          return built;
         }
+      }
+
+      if (routesJson != null && routesJson.isNotEmpty) {
+        int fastestIdx = 0;
+        int shortestIdx = 0;
+        double minDur = double.infinity;
+        double minDist = double.infinity;
+
+        for (int i = 0; i < routesJson.length && i < 3; i++) {
+          final r = routesJson[i];
+          final dur = (r['duration'] as num).toDouble();
+          final dist = (r['distance'] as num).toDouble();
+          if (dur < minDur) {
+            minDur = dur;
+            fastestIdx = i;
+          }
+          if (dist < minDist) {
+            minDist = dist;
+            shortestIdx = i;
+          }
+        }
+
+        final primaryGeom = routesJson.first['geometry'] as Map<String, dynamic>;
+        final primaryRawPts = parseGeoJsonCoordinates(primaryGeom['coordinates']);
+        final osmFeatures = await OsmOverpassService.fetchRealRouteFeatures(
+          routePoints: primaryRawPts,
+          steps: _extractOsrmSteps(
+            routesJson.first,
+            primaryRawPts,
+            destinationName,
+          ),
+        );
+
+        final List<NavigationRoute> built = [];
+        if (travelMode == TravelMode.transit) {
+          final transitRoutes = await _buildTransitRoutes(
+            baseRouteJson: routesJson.first,
+            origin: waypoints.first,
+            destination: waypoints.last,
+            originName: originName,
+            destinationName: destinationName,
+            osmFeatures: osmFeatures,
+          );
+          built.addAll(transitRoutes);
+        } else {
+          for (int i = 0; i < routesJson.length && i < 3; i++) {
+            final durDiffMins =
+                (((routesJson[i]['duration'] as num).toDouble() - minDur) / 60.0).round();
+            String badge;
+            if (travelMode == TravelMode.evEco && i == fastestIdx) {
+              badge = 'EV Eco Sync';
+            } else if (travelMode == TravelMode.rideHailing && i == fastestIdx) {
+              badge = 'Ride-Hailing Live';
+            } else if (i == fastestIdx && i == shortestIdx) {
+              badge = 'Fastest & Shortest';
+            } else if (i == fastestIdx) {
+              badge = 'Fastest';
+            } else if (i == shortestIdx) {
+              badge = 'Shortest';
+            } else {
+              badge = durDiffMins > 0 ? '+$durDiffMins min Alt' : 'Alternate ${i + 1}';
+            }
+
+            built.add(
+              _buildEnrichedRouteFromOsrm(
+                routeJson: routesJson[i],
+                index: i,
+                badge: badge,
+                originName: originName,
+                destinationName: destinationName,
+                travelMode: travelMode,
+                osmFeatures: osmFeatures,
+              ),
+            );
+          }
+        }
+
+        if (avoidTolls) {
+          built.sort((a, b) => a.tollCostUsd.compareTo(b.tollCostUsd));
+        } else if (travelMode != TravelMode.transit) {
+          built.sort((a, b) => a.totalDurationMins.compareTo(b.totalDurationMins));
+        }
+        if (_routeCache.length > 25) {
+          _routeCache.remove(_routeCache.keys.first);
+        }
+        _routeCache[cacheKey] = built;
+        return built;
       }
     } catch (_) {
       // Fall through cleanly if offline/sandboxed
@@ -1794,10 +2323,14 @@ class RoutingAndPlacesService {
     final destShort = destinationName.split(',').first.trim();
     final startStation = originStations.isNotEmpty
         ? originStations.first.title
-        : '$originShort Metro Station';
+        : (originShort.isEmpty || originShort.toLowerCase().contains('live location')
+            ? 'Nearest Metro Hub'
+            : '$originShort Metro Station');
     final endStation = destStations.isNotEmpty
         ? destStations.first.title
-        : '$destShort Metro Hub';
+        : (destShort.isEmpty || destShort.toLowerCase().contains('live location')
+            ? 'Destination Metro Hub'
+            : '$destShort Metro Hub');
     final startStLoc = originStations.isNotEmpty
         ? originStations.first.location
         : (densePoints.length > 4
@@ -1916,7 +2449,9 @@ class RoutingAndPlacesService {
       frequencyText: 'Every 12 min',
       platformOrGate: 'Track 3',
       fareText: '₹${max(15, (10 + totalDistKm * 2.5).round())}',
-      points: [startStLoc, transferLoc],
+      points: densePoints.length >= 6
+          ? [startStLoc, ...densePoints.sublist(walk1EndIdx, midIdx + 1), transferLoc]
+          : [startStLoc, transferLoc],
     );
     final railLeg2 = TransitLeg(
       lineName: 'City Green Metro',
@@ -1932,7 +2467,9 @@ class RoutingAndPlacesService {
       frequencyText: 'Every 5 min',
       platformOrGate: 'Platform 2',
       fareText: '₹20',
-      points: [transferLoc, endStLoc],
+      points: densePoints.length >= 6
+          ? [transferLoc, ...densePoints.sublist(midIdx, metroEndIdx + 1), endStLoc]
+          : [transferLoc, endStLoc],
     );
 
     // Variant 3: AC Express Bus

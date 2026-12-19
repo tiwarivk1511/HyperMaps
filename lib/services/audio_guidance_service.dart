@@ -145,24 +145,30 @@ class AudioGuidanceService {
     if (!_ttsEnabled || _tts == null) return;
 
     try {
-      dynamic available = await _tts!.isLanguageAvailable(targetLocale);
+      final isWindowsDesktop =
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
       String chosenLocale = targetLocale;
-      if (available != true) {
-        final fallback = langCode == 'en' ? 'en-US' : '$langCode-IN';
-        final fallbackAvailable = await _tts!.isLanguageAvailable(fallback);
-        if (fallbackAvailable == true) {
-          chosenLocale = fallback;
-        } else if (langCode != 'en') {
-          final shortAvailable = await _tts!.isLanguageAvailable(langCode);
-          if (shortAvailable == true) {
-            chosenLocale = langCode;
+      if (!isWindowsDesktop) {
+        dynamic available = await _tts!.isLanguageAvailable(targetLocale);
+        if (available != true) {
+          final fallback = langCode == 'en' ? 'en-US' : '$langCode-IN';
+          final fallbackAvailable = await _tts!.isLanguageAvailable(fallback);
+          if (fallbackAvailable == true) {
+            chosenLocale = fallback;
+          } else if (langCode != 'en') {
+            final shortAvailable = await _tts!.isLanguageAvailable(langCode);
+            if (shortAvailable == true) {
+              chosenLocale = langCode;
+            }
           }
         }
       }
 
       await _tts!.setLanguage(chosenLocale);
       _currentLocale = chosenLocale;
-      await _selectBestNaturalVoice(chosenLocale, langCode);
+      if (!isWindowsDesktop) {
+        await _selectBestNaturalVoice(chosenLocale, langCode);
+      }
     } catch (e) {
       if (kDebugMode) {
         debugPrint('TTS language sync fallback ($targetLocale): $e');

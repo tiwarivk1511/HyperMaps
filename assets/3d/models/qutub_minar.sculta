@@ -1,0 +1,14 @@
+units("m")
+def onion_dome(r, h, z0, mname, col, segs=28) = revolve([
+  (0, 0), (r * 0.90, 0), (r * 1.0, h * 0.24), (r * 0.95, h * 0.46),
+  (r * 0.70, h * 0.70), (r * 0.32, h * 0.88), (r * 0.10, h * 0.96), (0, h)
+], segs=segs) | move(0, 0, z0) | mat(mname, color=col, roughness=0.25, metallic=0.06)
+
+plinth = cyl(5.6, 2.0, segs=24, z0=0) | mat("qm_plinth", color=(0.66, 0.36, 0.24), roughness=0.78)
+shaft = cone(4.2, 1.55, 36.0, segs=24, z0=1.8)
+  | add(torus(3.75, 0.42, segs=24, rings=10) | move(0, 0, 10.0))
+  | add(torus(3.25, 0.38, segs=24, rings=10) | move(0, 0, 17.5))
+  | add(torus(2.75, 0.34, segs=24, rings=10) | move(0, 0, 24.5))
+  | add(torus(2.25, 0.30, segs=24, rings=10) | move(0, 0, 30.8))
+  | mat("qm_sandstone", color=(0.78, 0.39, 0.24), roughness=0.68)
+top_band = cone(1.65, 1.4, 5.2, segs=20, z0=32.4) | mat("qm_marble", color=(0.95, 0.93, 0.89), roughness=0.32)

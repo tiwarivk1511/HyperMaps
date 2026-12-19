@@ -63,10 +63,24 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
-  # To add assets to your application, add an assets section, like this:
-  # assets:
-  #   - images/a_dot_burr.jpeg
-  #   - images/a_dot_ham.jpeg
+  assets:
+    - assets/images/hypermaps_logo_pin.png
+    - assets/images/hypermaps_splash_banner.jpg
+    - assets/3d/hypermaps_city_layout_iso.png
+    - assets/3d/hypermaps_city_layout_quad.png
+    - assets/3d/hypermaps_city_layout_top.png
+    - assets/3d/models/india_gate.png
+    - assets/3d/models/taj_mahal.png
+    - assets/3d/models/red_fort.png
+    - assets/3d/models/qutub_minar.png
+    - assets/3d/models/temple_heritage.png
+    - assets/3d/models/mosque_dome.png
+    - assets/3d/models/rrts_station.png
+    - assets/3d/models/metro_station.png
+    - assets/3d/models/train_station.png
+    - assets/3d/models/corporate_tower.png
+    - assets/3d/models/school_campus.png
+    - assets/3d/models/mall.png
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

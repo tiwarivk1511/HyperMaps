@@ -15,7 +15,7 @@ class CategoryChipsOverlayBar extends StatelessWidget {
       category: PoiCategory.chargingStation,
       label: 'EV Charging',
       icon: Icons.ev_station_rounded,
-      color: AppTheme.cyberBlue,
+      color: AppTheme.logoCyan,
     ),
     (
       category: PoiCategory.gasStation,
@@ -33,7 +33,7 @@ class CategoryChipsOverlayBar extends StatelessWidget {
       category: PoiCategory.restaurant,
       label: 'Restaurants',
       icon: Icons.restaurant_rounded,
-      color: Color(0xFFFB923C),
+      color: AppTheme.logoWarmOrange,
     ),
     (
       category: PoiCategory.hospital,
@@ -45,13 +45,13 @@ class CategoryChipsOverlayBar extends StatelessWidget {
       category: PoiCategory.attraction,
       label: 'Attractions',
       icon: Icons.attractions_rounded,
-      color: Color(0xFFA78BFA),
+      color: AppTheme.logoCoral,
     ),
     (
       category: PoiCategory.transitHub,
       label: 'Metro & Trains',
       icon: Icons.directions_subway_rounded,
-      color: Color(0xFF38BDF8),
+      color: AppTheme.logoRoyalBlue,
     ),
   ];
 
@@ -61,15 +61,12 @@ class CategoryChipsOverlayBar extends StatelessWidget {
     final selectedCategory = navProvider.selectedPoiCategory;
 
     return Container(
-      height: 40,
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-      decoration: BoxDecoration(
-        color: AppTheme.surfaceDark.withValues(alpha: 0.88),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-        boxShadow: const [
-          BoxShadow(color: Colors.black45, blurRadius: 10, offset: Offset(0, 3)),
-        ],
+      height: 42,
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3.5),
+      decoration: AppTheme.glassCardDecoration(
+        context: context,
+        borderRadius: 22,
+        opacity: 0.94,
       ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -120,6 +117,9 @@ class _CategoryChipPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final light = AppTheme.isLight(context);
+    final accent = AppTheme.crispAccent(context, color);
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -129,16 +129,20 @@ class _CategoryChipPill extends StatelessWidget {
           duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
-            color: isSelected ? color : Colors.white.withValues(alpha: 0.06),
+            color: isSelected
+                ? accent.withValues(alpha: light ? 0.14 : 0.22)
+                : AppTheme.subtleFill(context, alpha: 0.045),
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: isSelected ? color : Colors.white.withValues(alpha: 0.14),
-              width: 1,
+              color: isSelected
+                  ? accent
+                  : AppTheme.subtleBorder(context, alpha: 0.13),
+              width: isSelected ? 1.25 : 1.0,
             ),
             boxShadow: isSelected
                 ? [
                     BoxShadow(
-                      color: color.withValues(alpha: 0.35),
+                      color: accent.withValues(alpha: light ? 0.14 : 0.24),
                       blurRadius: 8,
                     ),
                   ]
@@ -153,20 +157,20 @@ class _CategoryChipPill extends StatelessWidget {
                   height: 13,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
-                    color: isSelected ? Colors.black : color,
+                    color: accent,
                   ),
                 )
               else
                 Icon(
                   icon,
                   size: 14,
-                  color: isSelected ? Colors.black : color,
+                  color: accent,
                 ),
               const SizedBox(width: 5),
               Text(
                 label,
                 style: TextStyle(
-                  color: isSelected ? Colors.black : AppTheme.textPrimary,
+                  color: isSelected ? accent : AppTheme.inkPrimary(context),
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
                 ),

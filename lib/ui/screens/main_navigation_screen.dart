@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/navigation_route.dart';
 import '../../providers/navigation_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/all_signals_drawer.dart';
@@ -35,10 +36,11 @@ class MainNavigationScreen extends StatelessWidget {
       return const HudOverlay();
     }
 
-    final bool showDriveHud = navProvider.hasActiveRoute || navProvider.isInDriveMode;
+    // Keep route preview & Transit planning free of active driving overlays until "Start Drive".
+    final bool showDriveHud = navProvider.isInDriveMode;
 
     return Scaffold(
-      backgroundColor: AppTheme.darkBackground,
+      backgroundColor: AppTheme.canvasBackground(context),
       body: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
@@ -83,27 +85,25 @@ class MainNavigationScreen extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(24),
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.surfaceDark.withValues(alpha: 0.94),
-                                    borderRadius: BorderRadius.circular(24),
-                                    border: Border.all(color: AppTheme.cyberBlue, width: 1.2),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: AppTheme.cyberBlue.withValues(alpha: 0.35),
-                                        blurRadius: 10,
-                                        spreadRadius: 1,
-                                      ),
-                                    ],
+                                  decoration: AppTheme.glassCardDecoration(
+                                    context: context,
+                                    glowColor: AppTheme.logoAzure,
+                                    showGlow: true,
+                                    borderRadius: 24,
                                   ),
-                                  child: const Row(
+                                  child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(Icons.search_rounded, color: AppTheme.cyberBlue, size: 15),
-                                      SizedBox(width: 6),
+                                      Icon(
+                                        Icons.search_rounded,
+                                        color: AppTheme.crispAccent(context, AppTheme.cyberBlue),
+                                        size: 15,
+                                      ),
+                                      const SizedBox(width: 6),
                                       Text(
                                         'Search this area',
                                         style: TextStyle(
-                                          color: Colors.white,
+                                          color: AppTheme.inkPrimary(context),
                                           fontSize: 12,
                                           fontWeight: FontWeight.w700,
                                         ),
@@ -229,8 +229,10 @@ class MainNavigationScreen extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                LaneGuidanceBar(maxWidth: centerMax),
-                const SizedBox(height: 8),
+                if (navProvider.travelMode != TravelMode.transit) ...[
+                  LaneGuidanceBar(maxWidth: centerMax),
+                  const SizedBox(height: 8),
+                ],
                 TrafficAndTollStrip(maxWidth: centerMax),
               ],
             ),

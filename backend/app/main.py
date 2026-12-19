@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from .cache import GeohashTTLCache, encode_geohash
 from .db import SpatialPoiRepository
 from .models import BoundingBox, NearbyPlacesResponse, PoiCandidate
 from .ranking import rank_candidates
+from .realtime import LiveNavigationHub
 
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 
@@ -43,6 +46,7 @@ CATEGORY_ALIASES = {
 
 repository = SpatialPoiRepository()
 cache: GeohashTTLCache[NearbyPlacesResponse] = GeohashTTLCache(ttl_seconds=300.0)
+live_hub = LiveNavigationHub()
 
 
 @asynccontextmanager
@@ -304,3 +308,36 @@ async def get_nearby_places(
     )
     cache.set(cache_key, response)
     return response
+
+
+@app.get("/api/v1/live/status")
+async def get_live_websocket_status() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "websocket_path": "/ws/live",
+        "active_clients": live_hub.client_count,
+        "active_hazards": live_hub.active_hazards_count,
+        "server_epoch": int(time.time()),
+    }
+
+
+@app.websocket("/ws/live")
+async def websocket_live_endpoint(
+    websocket: WebSocket,
+    client_id: str | None = Query(None),
+) -> None:
+    resolved_id = (client_id or "").strip() or f"hm_{uuid.uuid4().hex[:10]}"
+    await live_hub.connect(resolved_id, websocket)
+    try:
+        while True:
+            raw_text = await websocket.receive_text()
+            try:
+                payload = json.loads(raw_text)
+            except Exception:
+                continue
+            if isinstance(payload, dict):
+                await live_hub.handle_message(resolved_id, payload)
+    except WebSocketDisconnect:
+        await live_hub.disconnect(resolved_id)
+    except Exception:
+        await live_hub.disconnect(resolved_id)

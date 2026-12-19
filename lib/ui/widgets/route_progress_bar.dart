@@ -19,14 +19,17 @@ class RouteProgressLightBar extends StatelessWidget {
 
     final progress = navProvider.routeProgress;
     final etaStr = DateFormat('HH:mm').format(navProvider.estimatedArrivalTime);
+    final light = AppTheme.isLight(context);
+    final green = AppTheme.crispAccent(context, AppTheme.neonGreen);
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxWidth: maxWidth),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: AppTheme.glassCardDecoration(
-          glowColor: AppTheme.cyberBlue,
-          opacity: 0.90,
+          context: context,
+          glowColor: AppTheme.logoRoyalBlue,
+          opacity: light ? 0.96 : 0.90,
           borderRadius: 14,
         ),
         child: Column(
@@ -40,8 +43,8 @@ class RouteProgressLightBar extends StatelessWidget {
                     children: [
                       Text(
                         "${navProvider.remainingDistanceKm.toStringAsFixed(1)} km",
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: AppTheme.inkPrimary(context),
                           fontWeight: FontWeight.w900,
                           fontSize: 13,
                         ),
@@ -52,8 +55,8 @@ class RouteProgressLightBar extends StatelessWidget {
                           "· ${navProvider.remainingMinutes} min",
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: AppTheme.neonGreen,
+                          style: TextStyle(
+                            color: green,
                             fontWeight: FontWeight.bold,
                             fontSize: 13,
                           ),
@@ -66,7 +69,7 @@ class RouteProgressLightBar extends StatelessWidget {
                 Text(
                   "${navProvider.tr("ETA")} $etaStr",
                   style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.8),
+                    color: AppTheme.inkSecondary(context),
                     fontWeight: FontWeight.bold,
                     fontSize: 12,
                   ),
@@ -104,7 +107,9 @@ class RouteProgressLightBar extends StatelessWidget {
                         height: 8,
                         width: barWidth * progress,
                         decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.55),
+                          color: light
+                              ? Colors.white.withValues(alpha: 0.58)
+                              : Colors.black.withValues(alpha: 0.55),
                           borderRadius: const BorderRadius.horizontal(left: Radius.circular(6)),
                         ),
                       ),

@@ -1,0 +1,21 @@
+units("m")
+def onion_dome(r, h, z0, mname, col, segs=28) = revolve([
+  (0, 0), (r * 0.90, 0), (r * 1.0, h * 0.24), (r * 0.95, h * 0.46),
+  (r * 0.70, h * 0.70), (r * 0.32, h * 0.88), (r * 0.10, h * 0.96), (0, h)
+], segs=segs) | move(0, 0, z0) | mat(mname, color=col, roughness=0.25, metallic=0.06)
+
+_p1 = box(22, 20, 2.4, at=(0, 0, 1.2))
+_p2 = box(18, 16, 2.2, at=(0, 0, 3.3))
+_hall = box(15, 13, 5.8, at=(0, 0, 6.8))
+_s_main = cone(4.9, 0.35, 15.5, segs=8, z0=9.4)
+_s_mid_l = cone(3.2, 0.25, 10.2, segs=8, z0=9.4) | move(-5.2, 0, 0)
+_s_mid_r = cone(3.2, 0.25, 10.2, segs=8, z0=9.4) | move(5.2, 0, 0)
+_s_fr = cone(2.8, 0.25, 8.2, segs=8, z0=9.4) | move(0, -4.4, 0)
+_s_bk = cone(2.8, 0.25, 8.2, segs=8, z0=9.4) | move(0, 4.4, 0)
+temple = _p1 | add(_p2) | add(_hall) | add(_s_main) | add(_s_mid_l) | add(_s_mid_r) | add(_s_fr) | add(_s_bk)
+  | mat("temple_pink", color=(0.90, 0.61, 0.45), roughness=0.62)
+kalash = [
+  sphere(0.65, segs=12, at=(0, 0, 25.0)),
+  sphere(0.45, segs=10, at=(-5.2, 0, 19.8)),
+  sphere(0.45, segs=10, at=(5.2, 0, 19.8)),
+] | mat("temple_gold", color=(0.92, 0.74, 0.22), metallic=0.88, roughness=0.22)

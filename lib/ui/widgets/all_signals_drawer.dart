@@ -50,7 +50,8 @@ class AllSignalsDrawer extends StatelessWidget {
       constraints: const BoxConstraints(maxHeight: 280),
       padding: const EdgeInsets.all(14),
       decoration: AppTheme.glassCardDecoration(
-        glowColor: AppTheme.cyberBlue,
+        context: context,
+        glowColor: AppTheme.logoAzure,
         showGlow: true,
       ),
       child: Column(
@@ -59,13 +60,14 @@ class AllSignalsDrawer extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.traffic_rounded, color: AppTheme.cyberBlue, size: 18),
+              Icon(Icons.traffic_rounded,
+                  color: AppTheme.crispAccent(context, AppTheme.cyberBlue), size: 18),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   "${navProvider.tr("All Signals")} (${signals.length})",
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: AppTheme.inkPrimary(context),
                     fontWeight: FontWeight.bold,
                     fontSize: 13,
                   ),
@@ -74,17 +76,18 @@ class AllSignalsDrawer extends StatelessWidget {
               IconButton(
                 onPressed: navProvider.toggleAllSignalsBoard,
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.close_rounded, color: Colors.white70, size: 18),
+                icon: Icon(Icons.close_rounded,
+                    color: AppTheme.inkSecondary(context), size: 18),
               ),
             ],
           ),
-          const Divider(color: AppTheme.surfaceBorder, height: 10),
+          Divider(color: AppTheme.dividerColor(context), height: 10),
           if (signals.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 16),
               child: Text(
-                "Scanning live OpenStreetMap signals around viewport...",
-                style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 11),
+                "No traffic signals in the visible map area. Pan or zoom to update.",
+                style: TextStyle(color: AppTheme.inkSecondary(context), fontSize: 11),
               ),
             )
           else
@@ -95,7 +98,7 @@ class AllSignalsDrawer extends StatelessWidget {
               separatorBuilder: (_, _) => const SizedBox(height: 6),
               itemBuilder: (context, index) {
                 final sig = signals[index];
-                final c = _stateColor(sig.currentState);
+                final c = AppTheme.crispAccent(context, _stateColor(sig.currentState));
                 final isOnRoute = navProvider.isRouteSignal(sig.id);
                 final isPassed = isOnRoute && sig.routeProgress < progress - 0.005;
                 final isNext = navProvider.nextTrafficSignal?.id == sig.id;
@@ -116,11 +119,13 @@ class AllSignalsDrawer extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                       decoration: BoxDecoration(
                         color: isNext
-                            ? c.withValues(alpha: 0.14)
-                            : Colors.black.withValues(alpha: 0.35),
+                            ? c.withValues(alpha: 0.12)
+                            : AppTheme.subtleFill(context, alpha: 0.045),
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
-                          color: isNext ? c : Colors.white12,
+                          color: isNext
+                              ? c
+                              : AppTheme.subtleBorder(context, alpha: 0.13),
                           width: isNext ? 1.4 : 1.0,
                         ),
                       ),
@@ -170,8 +175,8 @@ class AllSignalsDrawer extends StatelessWidget {
                                   navProvider.tr(sig.junctionName),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Colors.white,
+                                  style: TextStyle(
+                                    color: AppTheme.inkPrimary(context),
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -182,13 +187,16 @@ class AllSignalsDrawer extends StatelessWidget {
                                     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                                     decoration: BoxDecoration(
                                       color: (isOnRoute ? AppTheme.neonGreen : AppTheme.cyberBlue)
-                                          .withValues(alpha: 0.16),
+                                          .withValues(alpha: 0.14),
                                       borderRadius: BorderRadius.circular(4),
                                     ),
                                     child: Text(
                                       isOnRoute ? "ON ROUTE" : "CITY",
                                       style: TextStyle(
-                                        color: isOnRoute ? AppTheme.neonGreen : AppTheme.cyberBlue,
+                                        color: AppTheme.crispAccent(
+                                          context,
+                                          isOnRoute ? AppTheme.neonGreen : AppTheme.cyberBlue,
+                                        ),
                                         fontSize: 8,
                                         fontWeight: FontWeight.w800,
                                         letterSpacing: 0.5,
@@ -204,7 +212,7 @@ class AllSignalsDrawer extends StatelessWidget {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.68),
+                                    color: AppTheme.inkSecondary(context),
                                     fontSize: 10,
                                   ),
                                 ),
@@ -216,9 +224,9 @@ class AllSignalsDrawer extends StatelessWidget {
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
                               decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.45),
+                                color: AppTheme.subtleFill(context, alpha: 0.05),
                                 borderRadius: BorderRadius.circular(7),
-                                border: Border.all(color: Colors.white10),
+                                border: Border.all(color: AppTheme.subtleBorder(context, alpha: 0.12)),
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
@@ -230,10 +238,10 @@ class AllSignalsDrawer extends StatelessWidget {
                                     icon = Icons.turn_right_rounded;
                                   }
                                   final color = lane.state == SignalLightState.green
-                                      ? AppTheme.neonGreen
+                                      ? AppTheme.crispAccent(context, AppTheme.neonGreen)
                                       : (lane.state == SignalLightState.yellow
-                                          ? AppTheme.neonAmber
-                                          : Colors.white24);
+                                          ? AppTheme.crispAccent(context, AppTheme.neonAmber)
+                                          : AppTheme.inkMuted(context).withValues(alpha: 0.45));
                                   return Padding(
                                     padding: const EdgeInsets.symmetric(horizontal: 1),
                                     child: Icon(icon, size: 13, color: color),

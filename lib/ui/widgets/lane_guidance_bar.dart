@@ -59,6 +59,12 @@ class LaneGuidanceBar extends StatelessWidget {
     final trafficColor = navProvider.aheadTrafficLevel.color;
     final trafficBadge = _trafficBadgeText(navProvider.aheadTrafficLevel, navProvider);
 
+    final light = AppTheme.isLight(context);
+    final crispBlue = AppTheme.crispAccent(context, AppTheme.cyberBlue);
+    final crispTraffic = AppTheme.crispAccent(context, trafficColor);
+    final crispGreen = AppTheme.crispAccent(context, AppTheme.neonGreen);
+    final crispAmber = AppTheme.crispAccent(context, AppTheme.neonAmber);
+
     return ConstrainedBox(
       constraints: BoxConstraints(maxWidth: maxWidth),
       child: Container(
@@ -67,7 +73,8 @@ class LaneGuidanceBar extends StatelessWidget {
           vertical: compact ? 8 : 10,
         ),
         decoration: AppTheme.glassCardDecoration(
-          glowColor: AppTheme.cyberBlue,
+          context: context,
+          glowColor: AppTheme.logoRoyalBlue,
           showGlow: true,
         ),
         child: Column(
@@ -78,7 +85,7 @@ class LaneGuidanceBar extends StatelessWidget {
               children: [
                 Icon(
                   Icons.alt_route_rounded,
-                  color: AppTheme.cyberBlue,
+                  color: crispBlue,
                   size: compact ? 16 : 18,
                 ),
                 const SizedBox(width: 6),
@@ -88,7 +95,7 @@ class LaneGuidanceBar extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: Colors.white,
+                      color: AppTheme.inkPrimary(context),
                       fontWeight: FontWeight.bold,
                       fontSize: compact ? 12 : 13,
                     ),
@@ -98,14 +105,14 @@ class LaneGuidanceBar extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
-                    color: trafficColor.withValues(alpha: 0.16),
+                    color: crispTraffic.withValues(alpha: light ? 0.12 : 0.16),
                     borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: trafficColor.withValues(alpha: 0.6)),
+                    border: Border.all(color: crispTraffic.withValues(alpha: 0.55)),
                   ),
                   child: Text(
                     trafficBadge,
                     style: TextStyle(
-                      color: trafficColor,
+                      color: crispTraffic,
                       fontWeight: FontWeight.w900,
                       fontSize: 9.5,
                     ),
@@ -116,13 +123,13 @@ class LaneGuidanceBar extends StatelessWidget {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
-                      color: AppTheme.cyberBlue.withValues(alpha: 0.18),
+                      color: crispBlue.withValues(alpha: light ? 0.12 : 0.18),
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
                       navProvider.tr("Lane Guidance"),
-                      style: const TextStyle(
-                        color: AppTheme.cyberBlue,
+                      style: TextStyle(
+                        color: crispBlue,
                         fontWeight: FontWeight.bold,
                         fontSize: 10,
                       ),
@@ -138,9 +145,11 @@ class LaneGuidanceBar extends StatelessWidget {
                 horizontal: compact ? 6 : 10,
               ),
               decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.52),
+                color: light
+                    ? const Color(0xFFF1F5F9)
+                    : Colors.black.withValues(alpha: 0.52),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppTheme.surfaceBorder),
+                border: Border.all(color: AppTheme.subtleBorder(context, alpha: 0.14)),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -150,10 +159,10 @@ class LaneGuidanceBar extends StatelessWidget {
                   final isTidal = lane.isTidal;
 
                   final Color laneColor = isRec
-                      ? AppTheme.neonGreen
+                      ? crispGreen
                       : (isBus
                           ? AppTheme.signalRed
-                          : (isTidal ? AppTheme.neonAmber : Colors.white30));
+                          : (isTidal ? crispAmber : AppTheme.inkMuted(context)));
 
                   return Expanded(
                     child: AnimatedContainer(
@@ -163,25 +172,25 @@ class LaneGuidanceBar extends StatelessWidget {
                         vertical: compact ? 4 : 7,
                         horizontal: 3,
                       ),
-                      decoration: BoxDecoration(
+                        decoration: BoxDecoration(
                         color: isRec
-                            ? AppTheme.neonGreen.withValues(alpha: 0.18)
+                            ? crispGreen.withValues(alpha: light ? 0.14 : 0.18)
                             : (isTidal
-                                ? AppTheme.neonAmber.withValues(alpha: 0.10)
+                                ? crispAmber.withValues(alpha: 0.10)
                                 : Colors.transparent),
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(
                           color: isRec
-                              ? AppTheme.neonGreen
+                              ? crispGreen
                               : (isTidal
-                                  ? AppTheme.neonAmber.withValues(alpha: 0.6)
-                                  : Colors.white12),
+                                  ? crispAmber.withValues(alpha: 0.6)
+                                  : AppTheme.subtleBorder(context, alpha: 0.16)),
                           width: isRec ? 1.8 : 1.0,
                         ),
                         boxShadow: isRec
                             ? [
                                 BoxShadow(
-                                  color: AppTheme.neonGreen.withValues(alpha: 0.28),
+                                  color: crispGreen.withValues(alpha: 0.24),
                                   blurRadius: 8,
                                 ),
                               ]
@@ -201,7 +210,9 @@ class LaneGuidanceBar extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: isRec ? Colors.white : Colors.white54,
+                              color: isRec
+                                  ? AppTheme.inkPrimary(context)
+                                  : AppTheme.inkSecondary(context),
                               fontSize: compact ? 8.5 : 9,
                               fontWeight: isRec ? FontWeight.bold : FontWeight.normal,
                             ),

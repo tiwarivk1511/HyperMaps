@@ -1,0 +1,20 @@
+units("m")
+def onion_dome(r, h, z0, mname, col, segs=28) = revolve([
+  (0, 0), (r * 0.90, 0), (r * 1.0, h * 0.24), (r * 0.95, h * 0.46),
+  (r * 0.70, h * 0.70), (r * 0.32, h * 0.88), (r * 0.10, h * 0.96), (0, h)
+], segs=segs) | move(0, 0, z0) | mat(mname, color=col, roughness=0.25, metallic=0.06)
+
+plinth = box(24, 24, 2.8, at=(0, 0, 1.4)) | mat("taj_plinth", color=(0.93, 0.92, 0.89), roughness=0.35)
+mausoleum = box(13, 13, 10.5, at=(0, 0, 7.8))
+  | bevel(vertical, 2.1, segs=1)
+  | mat("taj_marble", color=(0.98, 0.98, 0.96), roughness=0.22)
+_drum = cyl(4.7, 2.8, segs=28, z0=12.9) | mat("taj_drum", color=(0.96, 0.95, 0.92), roughness=0.25)
+dome = _drum | add(onion_dome(5.2, 8.8, 15.2, "taj_dome", (0.99, 0.99, 0.98)))
+finial = cyl(0.18, 2.4, segs=10, z0=23.6) | add(sphere(0.45, segs=12, at=(0, 0, 24.4))) | mat("taj_gold", color=(0.88, 0.72, 0.24), metallic=0.88, roughness=0.25)
+_min = cone(1.05, 0.65, 19.0, segs=16, z0=0)
+  | add(torus(0.95, 0.16, segs=16, rings=8) | move(0, 0, 6.2))
+  | add(torus(0.84, 0.15, segs=16, rings=8) | move(0, 0, 12.2))
+  | add(torus(0.74, 0.14, segs=16, rings=8) | move(0, 0, 17.8))
+  | add(sphere(0.68, segs=12, at=(0, 0, 19.2)))
+  | mat("taj_minaret", color=(0.96, 0.95, 0.93), roughness=0.28)
+minarets = inst(_min, at=[(-10.2, -10.2, 2.6), (10.2, -10.2, 2.6), (-10.2, 10.2, 2.6), (10.2, 10.2, 2.6)], name="taj_min")

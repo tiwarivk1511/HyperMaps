@@ -1,0 +1,20 @@
+units("m")
+def onion_dome(r, h, z0, mname, col, segs=28) = revolve([
+  (0, 0), (r * 0.90, 0), (r * 1.0, h * 0.24), (r * 0.95, h * 0.46),
+  (r * 0.70, h * 0.70), (r * 0.32, h * 0.88), (r * 0.10, h * 0.96), (0, h)
+], segs=segs) | move(0, 0, z0) | mat(mname, color=col, roughness=0.25, metallic=0.06)
+
+base = box(24, 16, 6.2, at=(0, 0, 3.1))
+  | add(box(9, 17, 9.6, at=(0, -0.5, 4.8)))
+  | add(cyl(1.25, 17.5, segs=14, at=(-10.8, 6.8, 8.75)))
+  | add(cyl(1.25, 17.5, segs=14, at=(10.8, 6.8, 8.75)))
+  | mat("jm_red", color=(0.74, 0.27, 0.21), roughness=0.70)
+domes = union([
+  onion_dome(4.0, 6.6, 9.4, "jm_marble", (0.97, 0.97, 0.95)),
+  onion_dome(2.6, 4.4, 6.0, "jm_marble", (0.97, 0.97, 0.95)) | move(-7.2, 0, 0),
+  onion_dome(2.6, 4.4, 6.0, "jm_marble", (0.97, 0.97, 0.95)) | move(7.2, 0, 0),
+]) | mat("jm_domes_white", color=(0.97, 0.97, 0.95), roughness=0.25)
+minaret_caps = union([
+  onion_dome(1.3, 2.2, 17.2, "jm_cap", (0.97, 0.97, 0.95)) | move(-10.8, 6.8, 0),
+  onion_dome(1.3, 2.2, 17.2, "jm_cap", (0.97, 0.97, 0.95)) | move(10.8, 6.8, 0),
+]) | mat("jm_caps_white", color=(0.97, 0.97, 0.95), roughness=0.25)

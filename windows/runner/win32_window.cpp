@@ -145,6 +145,20 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
+  HINSTANCE hInstance = GetModuleHandle(nullptr);
+  if (HANDLE bigIcon = LoadImage(hInstance, MAKEINTRESOURCE(IDI_APP_ICON),
+                                 IMAGE_ICON, GetSystemMetrics(SM_CXICON),
+                                 GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR)) {
+    SendMessage(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
+  }
+  if (HANDLE smallIcon = LoadImage(
+          hInstance, MAKEINTRESOURCE(IDI_APP_ICON), IMAGE_ICON,
+          GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+          LR_DEFAULTCOLOR)) {
+    SendMessage(window, WM_SETICON, ICON_SMALL,
+                reinterpret_cast<LPARAM>(smallIcon));
+  }
+
   UpdateTheme(window);
 
   return OnCreate();

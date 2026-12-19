@@ -1,0 +1,16 @@
+units("m")
+def onion_dome(r, h, z0, mname, col, segs=28) = revolve([
+  (0, 0), (r * 0.90, 0), (r * 1.0, h * 0.24), (r * 0.95, h * 0.46),
+  (r * 0.70, h * 0.70), (r * 0.32, h * 0.88), (r * 0.10, h * 0.96), (0, h)
+], segs=segs) | move(0, 0, z0) | mat(mname, color=col, roughness=0.25, metallic=0.06)
+
+_base = box(18, 12, 1.8, at=(0, 0, 0.9))
+_step = box(15.6, 10, 1.2, at=(0, 0, 2.2))
+_body = box(13.2, 7.2, 20.5, at=(0, 0, 12.6))
+_arch_rect = box(5.8, 11.0, 11.8, at=(0, 0, 7.4))
+_arch_top = cyl(2.9, 11.0, segs=28, axis=y, at=(0, 0, 13.2))
+_cornice = box(15.0, 8.8, 1.8, at=(0, 0, 23.2))
+_attic = box(11.4, 6.2, 2.8, at=(0, 0, 25.2))
+_crown = cyl(2.2, 1.5, segs=20, z0=26.4)
+india_gate = _base | add(_step) | add(_body) | cut(_arch_rect) | cut(_arch_top) | add(_cornice) | add(_attic) | add(_crown)
+  | mat("ig_sandstone", color=(0.88, 0.70, 0.46), roughness=0.62)

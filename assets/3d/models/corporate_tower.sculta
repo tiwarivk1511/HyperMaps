@@ -1,0 +1,15 @@
+units("m")
+def onion_dome(r, h, z0, mname, col, segs=28) = revolve([
+  (0, 0), (r * 0.90, 0), (r * 1.0, h * 0.24), (r * 0.95, h * 0.46),
+  (r * 0.70, h * 0.70), (r * 0.32, h * 0.88), (r * 0.10, h * 0.96), (0, h)
+], segs=segs) | move(0, 0, z0) | mat(mname, color=col, roughness=0.25, metallic=0.06)
+
+podium = box(18, 14, 4.2, at=(0, 0, 2.1)) | mat("ct_podium", color=(0.76, 0.82, 0.88), roughness=0.35)
+tower_a = box(12.5, 11.5, 29.0, at=(0, 0, 16.5))
+  | bevel(vertical, 0.8, segs=1)
+  | mat("ct_glass", color=(0.14, 0.48, 0.80), metallic=0.80, roughness=0.14)
+tower_b = box(8.5, 9.5, 21.0, at=(5.5, -2.0, 12.0))
+  | bevel(vertical, 0.5, segs=1)
+  | mat("ct_glass_deep", color=(0.18, 0.36, 0.65), metallic=0.82, roughness=0.16)
+crown = box(13.1, 12.1, 1.2, at=(0, 0, 31.3))
+  | mat("ct_glow", color=(0.16, 0.86, 1.0), emissive=(0.14, 0.80, 1.0), emissive_strength=1.6)

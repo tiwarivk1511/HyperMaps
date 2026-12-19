@@ -29,6 +29,17 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
   bool _showSuggestions = false;
   bool _aiPromptMode = false;
   bool _editingDirections = true;
+  int _seenDismissNonce = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nav = Provider.of<NavigationProvider>(context);
+    if (_seenDismissNonce != nav.dismissSuggestionsNonce) {
+      _seenDismissNonce = nav.dismissSuggestionsNonce;
+      _showSuggestions = false;
+    }
+  }
 
   @override
   void dispose() {
@@ -157,10 +168,80 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
     }
   }
 
+  Widget _buildHighlightedTitle(
+    BuildContext context,
+    String title,
+    String rawQuery,
+  ) {
+    final tokens = rawQuery
+        .toLowerCase()
+        .split(RegExp(r'[\s,]+'))
+        .map((t) => t.trim())
+        .where((t) => t.length >= 2)
+        .toList();
+    final baseStyle = TextStyle(
+      color: AppTheme.inkPrimary(context),
+      fontSize: 12,
+      fontWeight: FontWeight.w600,
+    );
+    if (tokens.isEmpty) {
+      return Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: baseStyle.copyWith(fontWeight: FontWeight.w700),
+      );
+    }
+
+    final pattern = tokens.map(RegExp.escape).join('|');
+    final regex = RegExp(pattern, caseSensitive: false);
+    final matches = regex.allMatches(title).toList();
+    if (matches.isEmpty) {
+      return Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: baseStyle.copyWith(fontWeight: FontWeight.w700),
+      );
+    }
+
+    final spans = <TextSpan>[];
+    int cursor = 0;
+    final highlightColor = AppTheme.crispAccent(context, AppTheme.logoRoyalBlue);
+    for (final m in matches) {
+      if (m.start > cursor) {
+        spans.add(TextSpan(text: title.substring(cursor, m.start)));
+      }
+      spans.add(
+        TextSpan(
+          text: title.substring(m.start, m.end),
+          style: baseStyle.copyWith(
+            color: highlightColor,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      );
+      cursor = m.end;
+    }
+    if (cursor < title.length) {
+      spans.add(TextSpan(text: title.substring(cursor)));
+    }
+    return RichText(
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      text: TextSpan(style: baseStyle, children: spans),
+    );
+  }
+
   void _applyPickedSuggestion(NavigationProvider navProvider, PlaceSuggestion place) {
+    final wasPickingDirection = _pickingOrigin || navProvider.isDirectionsMode;
     setState(() {
       _showSuggestions = false;
-      _searchCtrl.clear();
+      if (wasPickingDirection) {
+        _searchCtrl.clear();
+      } else {
+        _searchCtrl.text = place.title;
+      }
     });
     if (_pickingOrigin) {
       _pickingOrigin = false;
@@ -207,25 +288,33 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
             vertical: isCompact ? 9 : 12,
           ),
           decoration: AppTheme.glassCardDecoration(
+            context: context,
             glowColor: AppTheme.neonGreen,
             showGlow: isDrive,
           ),
           child: Row(
             children: [
-              Container(
-                width: isCompact ? 40 : 44,
-                height: isCompact ? 40 : 44,
-                decoration: BoxDecoration(
-                  color: AppTheme.neonGreen.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: AppTheme.neonGreen.withValues(alpha: 0.65)),
+              if (navProvider.hasActiveRoute)
+                Container(
+                  width: isCompact ? 40 : 44,
+                  height: isCompact ? 40 : 44,
+                  decoration: BoxDecoration(
+                    color: AppTheme.neonGreen.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: AppTheme.neonGreen.withValues(alpha: 0.65)),
+                  ),
+                  child: Icon(
+                    step?.icon ?? Icons.navigation_rounded,
+                    color: AppTheme.neonGreen,
+                    size: isCompact ? 22 : 25,
+                  ),
+                )
+              else
+                HyperMapsLogoPin(
+                  size: isCompact ? 38 : 42,
+                  showGlow: true,
+                  glowOpacity: 0.35,
                 ),
-                child: Icon(
-                  step?.icon ?? Icons.navigation_rounded,
-                  color: AppTheme.neonGreen,
-                  size: isCompact ? 22 : 25,
-                ),
-              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -239,7 +328,7 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                               ? '${navProvider.distanceToNextManeuverMeters} m'
                               : 'HyperMaps',
                           style: TextStyle(
-                            color: AppTheme.textPrimary,
+                            color: AppTheme.inkPrimary(context),
                             fontSize: isCompact ? 15 : 17,
                             fontWeight: FontWeight.w800,
                             height: 1.1,
@@ -272,8 +361,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AppTheme.textSecondary,
+                      style: TextStyle(
+                        color: AppTheme.inkSecondary(context),
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
                       ),
@@ -286,7 +375,7 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                 constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                 padding: EdgeInsets.zero,
                 tooltip: 'Expand Menu',
-                icon: const Icon(Icons.tune_rounded, color: AppTheme.textSecondary, size: 19),
+                icon: Icon(Icons.tune_rounded, color: AppTheme.inkSecondary(context), size: 19),
               ),
             ],
           ),
@@ -307,7 +396,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
       child: Container(
         padding: EdgeInsets.all(isCompact ? 11 : 14),
         decoration: AppTheme.glassCardDecoration(
-          glowColor: _aiPromptMode ? AppTheme.deepPurpleAccent : AppTheme.primaryBlue,
+          context: context,
+          glowColor: _aiPromptMode ? AppTheme.logoPurple : AppTheme.logoRoyalBlue,
           showGlow: _aiPromptMode,
         ),
         child: Column(
@@ -318,19 +408,19 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
             Row(
               children: [
                 HyperMapsLogoPin(
-                  size: isCompact ? 26 : 30,
+                  size: isCompact ? 30 : 34,
                   showGlow: true,
-                  glowOpacity: 0.4,
+                  glowOpacity: 0.48,
                 ),
                 const SizedBox(width: 9),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      RichText(
+                      Text.rich(
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        text: TextSpan(
+                        TextSpan(
                           children: [
                             TextSpan(
                               text: 'Hyper',
@@ -352,7 +442,7 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                 fontSize: isCompact ? 14.5 : 16,
                                 fontWeight: FontWeight.w900,
                                 letterSpacing: -0.3,
-                                color: AppTheme.hudTextWhite,
+                                color: AppTheme.inkPrimary(context),
                               ),
                             ),
                           ],
@@ -363,8 +453,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                           navProvider.tr('BY HYPERLOGICS INFOTECH'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Color(0xFF94A3B8),
+                          style: TextStyle(
+                            color: AppTheme.inkMuted(context),
                             fontSize: 8.5,
                             fontWeight: FontWeight.w700,
                             letterSpacing: 1.4,
@@ -379,9 +469,12 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                   icon: navProvider.hasAllRequiredPermissions
                       ? Icons.verified_user_rounded
                       : Icons.gpp_maybe_rounded,
-                  color: navProvider.hasAllRequiredPermissions
-                      ? AppTheme.neonGreen
-                      : AppTheme.neonAmber,
+                  color: AppTheme.crispAccent(
+                    context,
+                    navProvider.hasAllRequiredPermissions
+                        ? AppTheme.neonGreen
+                        : AppTheme.neonAmber,
+                  ),
                 ),
                 _CompactHeaderIcon(
                   onPressed: () {
@@ -392,13 +485,21 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                   },
                   tooltip: 'AI Co-Pilot',
                   icon: Icons.auto_awesome_rounded,
-                  color: _aiPromptMode ? AppTheme.deepPurpleAccent : AppTheme.textSecondary,
+                  color: _aiPromptMode
+                      ? AppTheme.crispAccent(context, AppTheme.logoPurple)
+                      : AppTheme.inkSecondary(context),
                 ),
                 _CompactHeaderIcon(
-                  onPressed: navProvider.toggleDirectionsMode,
+                  onPressed: () {
+                    setState(() => _showSuggestions = false);
+                    navProvider.toggleDirectionsMode();
+                  },
                   tooltip: navProvider.tr('Directions'),
                   icon: Icons.directions_rounded,
-                  color: navProvider.isDirectionsMode ? AppTheme.neonGreen : AppTheme.cyberBlue,
+                  color: AppTheme.crispAccent(
+                    context,
+                    navProvider.isDirectionsMode ? AppTheme.neonGreen : AppTheme.logoRoyalBlue,
+                  ),
                 ),
                 const SizedBox(width: 2),
                 _LanguageDropdown(navProvider: navProvider, compact: isCompact),
@@ -406,7 +507,7 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                   onPressed: navProvider.toggleSearchPanel,
                   tooltip: 'Minimize Panel',
                   icon: Icons.keyboard_arrow_up_rounded,
-                  color: AppTheme.textSecondary,
+                  color: AppTheme.inkSecondary(context),
                 ),
               ],
             ),
@@ -425,14 +526,21 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                         _buildCollapsedDirectionsSummary(navProvider)
                       else
                         _buildDirectionsPlanner(navProvider),
-                      const SizedBox(height: 8),
+                      if (_showSuggestions &&
+                          !(isCompact && routes.isNotEmpty && !_editingDirections))
+                        const SizedBox(height: 8),
                     ],
 
-                    // Clean Authoritative Search Bar (collapsed on mobile when active routes are shown)
-                    if (!(isCompact && navProvider.isDirectionsMode && routes.isNotEmpty && !_editingDirections))
+                    // Clean Authoritative Search Bar:
+                    // - Always visible in Explore Mode
+                    // - In Directions Mode, appears cleanly when tapping Origin/Destination to edit
+                    if (!navProvider.isDirectionsMode ||
+                        (_showSuggestions &&
+                            !(isCompact && routes.isNotEmpty && !_editingDirections)))
                       TextField(
                       controller: _searchCtrl,
-                      style: const TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+                      autofocus: navProvider.isDirectionsMode && _showSuggestions,
+                      style: TextStyle(color: AppTheme.inkPrimary(context), fontSize: 13),
                       textInputAction: TextInputAction.search,
                       decoration: InputDecoration(
                         hintText: _aiPromptMode
@@ -442,13 +550,16 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                 : navProvider.tr('Search city, route, signals, EV...')),
                         hintStyle: TextStyle(
                           color: _aiPromptMode
-                              ? AppTheme.deepPurpleAccent.withValues(alpha: 0.85)
-                              : AppTheme.textMuted,
+                              ? AppTheme.crispAccent(context, AppTheme.logoPurple)
+                              : AppTheme.inkMuted(context),
                           fontSize: 12,
                         ),
                         prefixIcon: Icon(
                           _aiPromptMode ? Icons.auto_awesome_rounded : Icons.search_rounded,
-                          color: _aiPromptMode ? AppTheme.deepPurpleAccent : AppTheme.cyberBlue,
+                          color: AppTheme.crispAccent(
+                            context,
+                            _aiPromptMode ? AppTheme.logoPurple : AppTheme.logoRoyalBlue,
+                          ),
                           size: 18,
                         ),
                         suffixIcon: Row(
@@ -459,15 +570,18 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                 tooltip: _aiPromptMode ? 'Ask AI' : 'Search Place',
                                 icon: Icon(
                                   _aiPromptMode ? Icons.send_rounded : Icons.arrow_forward_rounded,
-                                  color: _aiPromptMode ? AppTheme.neonGreen : AppTheme.cyberBlue,
+                                  color: AppTheme.crispAccent(
+                                    context,
+                                    _aiPromptMode ? AppTheme.neonGreen : AppTheme.logoRoyalBlue,
+                                  ),
                                   size: 17,
                                 ),
                                 onPressed: () => _handleSearchSubmit(navProvider, _searchCtrl.text),
                               ),
                             if (_searchCtrl.text.isNotEmpty || _showSuggestions)
                               IconButton(
-                                icon: const Icon(Icons.close_rounded,
-                                    color: AppTheme.textMuted, size: 17),
+                                icon: Icon(Icons.close_rounded,
+                                    color: AppTheme.inkMuted(context), size: 17),
                                 onPressed: () {
                                   _searchCtrl.clear();
                                   navProvider.setSearchQuery('');
@@ -477,22 +591,22 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                           ],
                         ),
                         filled: true,
-                        fillColor: Colors.white.withValues(alpha: 0.06),
+                        fillColor: AppTheme.subtleFill(context, alpha: 0.055),
                         isDense: true,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                         enabledBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(11),
-                          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.11)),
+                          borderSide: BorderSide(color: AppTheme.subtleBorder(context, alpha: 0.13)),
                         ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(11),
-                          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.11)),
+                          borderSide: BorderSide(color: AppTheme.subtleBorder(context, alpha: 0.13)),
                         ),
                         focusedBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(11),
                           borderSide: BorderSide(
-                            color: _aiPromptMode ? AppTheme.deepPurpleAccent : AppTheme.primaryBlue,
-                            width: 1.4,
+                            color: _aiPromptMode ? AppTheme.logoPurple : AppTheme.logoRoyalBlue,
+                            width: 1.5,
                           ),
                         ),
                       ),
@@ -561,29 +675,31 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                       Container(
                         constraints: const BoxConstraints(maxHeight: 245),
                         decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(11),
-                          border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppTheme.subtleBorder(context, alpha: 0.14)),
                         ),
                         child: Material(
-                          color: const Color(0xFF0E1525),
-                          borderRadius: BorderRadius.circular(10),
+                          color: AppTheme.isLight(context)
+                              ? Colors.white
+                              : const Color(0xFF0E1525),
+                          borderRadius: BorderRadius.circular(11),
                           clipBehavior: Clip.antiAlias,
                           child: navProvider.isSearchingPlaces
-                              ? const Padding(
-                                  padding: EdgeInsets.all(14),
+                              ? Padding(
+                                  padding: const EdgeInsets.all(14),
                                   child: Row(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
-                                      SizedBox(
+                                      const SizedBox(
                                         width: 15,
                                         height: 15,
                                         child: CircularProgressIndicator(strokeWidth: 2),
                                       ),
-                                      SizedBox(width: 10),
+                                      const SizedBox(width: 10),
                                       Text(
                                         'Searching places, transit & addresses...',
                                         style: TextStyle(
-                                          color: AppTheme.textSecondary,
+                                          color: AppTheme.inkSecondary(context),
                                           fontSize: 11,
                                         ),
                                       ),
@@ -591,12 +707,12 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                   ),
                                 )
                               : (navProvider.placeSuggestions.isEmpty
-                                  ? const Padding(
-                                      padding: EdgeInsets.all(12),
+                                  ? Padding(
+                                      padding: const EdgeInsets.all(12),
                                       child: Text(
                                         'No matching places found. Try a spot, metro station, company or street.',
                                         style: TextStyle(
-                                          color: AppTheme.textSecondary,
+                                          color: AppTheme.inkSecondary(context),
                                           fontSize: 11,
                                         ),
                                       ),
@@ -605,7 +721,7 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                       shrinkWrap: true,
                                       itemCount: navProvider.placeSuggestions.length,
                                       separatorBuilder: (_, _) =>
-                                          const Divider(color: Colors.white10, height: 1),
+                                          Divider(color: AppTheme.dividerColor(context), height: 1),
                                       itemBuilder: (context, idx) {
                                         final place = navProvider.placeSuggestions[idx];
                                         final addressText =
@@ -628,15 +744,10 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                           title: Row(
                                             children: [
                                               Expanded(
-                                                child: Text(
+                                                child: _buildHighlightedTitle(
+                                                  context,
                                                   place.title,
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                    color: AppTheme.textPrimary,
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
+                                                  navProvider.searchQuery,
                                                 ),
                                               ),
                                               if (place.categoryLabel.trim().isNotEmpty &&
@@ -649,15 +760,15 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                                   ),
                                                   decoration: BoxDecoration(
                                                     color: AppTheme.primaryBlue
-                                                        .withValues(alpha: 0.15),
+                                                        .withValues(alpha: 0.14),
                                                     borderRadius: BorderRadius.circular(5),
                                                   ),
                                                   child: Text(
                                                     place.categoryLabel,
                                                     maxLines: 1,
                                                     overflow: TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      color: AppTheme.cyberBlue,
+                                                    style: TextStyle(
+                                                      color: AppTheme.crispAccent(context, AppTheme.cyberBlue),
                                                       fontSize: 8.5,
                                                       fontWeight: FontWeight.w700,
                                                     ),
@@ -673,8 +784,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                                 addressText,
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  color: AppTheme.textSecondary,
+                                                style: TextStyle(
+                                                  color: AppTheme.inkSecondary(context),
                                                   fontSize: 10,
                                                 ),
                                               ),
@@ -683,8 +794,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                                   place.phone!,
                                                   maxLines: 1,
                                                   overflow: TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                    color: AppTheme.neonGreen,
+                                                  style: TextStyle(
+                                                    color: AppTheme.crispAccent(context, AppTheme.neonGreen),
                                                     fontSize: 9.5,
                                                     fontWeight: FontWeight.w600,
                                                   ),
@@ -701,8 +812,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                                   children: [
                                                     Text(
                                                       '${place.distanceKm!.toStringAsFixed(1)} km',
-                                                      style: const TextStyle(
-                                                        color: AppTheme.cyberBlue,
+                                                      style: TextStyle(
+                                                        color: AppTheme.crispAccent(context, AppTheme.cyberBlue),
                                                         fontSize: 10,
                                                         fontWeight: FontWeight.w700,
                                                       ),
@@ -710,8 +821,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                                     if (place.etaMinutes != null)
                                                       Text(
                                                         '~${place.etaMinutes}m',
-                                                        style: const TextStyle(
-                                                          color: AppTheme.textMuted,
+                                                        style: TextStyle(
+                                                          color: AppTheme.inkMuted(context),
                                                           fontSize: 9,
                                                         ),
                                                       ),
@@ -760,20 +871,31 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                       _buildCategoryResultsCard(navProvider),
                     ],
 
-                    const SizedBox(height: 8),
-                    const Divider(color: AppTheme.surfaceBorder, height: 1),
-                    const SizedBox(height: 8),
+                    // Transit Schedules Section shown immediately in Transit Mode
+                    if (navProvider.isDirectionsMode &&
+                        navProvider.travelMode == TravelMode.transit &&
+                        (navProvider.isLoadingTransit ||
+                            navProvider.transitRoutes.isNotEmpty)) ...[
+                      const SizedBox(height: 8),
+                      _buildTransitRoutesSection(navProvider),
+                    ],
 
-                    // Explore Mode Quick Actions OR Active Routes + Transit + Ride-Hailing
-                    if (navProvider.isRoutingBusy)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 14),
-                        child: Center(child: LinearProgressIndicator()),
-                      )
-                    else if (routes.isEmpty) ...[
-                      _buildExploreQuickSection(navProvider),
-                    ] else ...[
+                    // Contextual Explore Actions OR Active Routes (never cluttered alongside Directions/Suggestions)
+                    if (navProvider.isRoutingBusy) ...[
+                      const SizedBox(height: 10),
+                      const LinearProgressIndicator(),
+                    ] else if (routes.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Divider(color: AppTheme.dividerColor(context), height: 1),
+                      const SizedBox(height: 10),
                       _buildActiveRoutesSection(context, navProvider, routes, isCompact),
+                    ] else if (!navProvider.isDirectionsMode &&
+                        !_showSuggestions &&
+                        navProvider.selectedPoiCategory == null) ...[
+                      const SizedBox(height: 10),
+                      Divider(color: AppTheme.dividerColor(context), height: 1),
+                      const SizedBox(height: 10),
+                      _buildExploreQuickSection(navProvider),
                     ],
                   ],
                 ),
@@ -800,8 +922,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
             Expanded(
               child: Text(
                 '${navProvider.tr('AVAILABLE ROUTES')} (${routes.length})',
-                style: const TextStyle(
-                  color: AppTheme.textMuted,
+                style: TextStyle(
+                  color: AppTheme.inkMuted(context),
                   fontSize: 10,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.9,
@@ -810,10 +932,10 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
             ),
             InkWell(
               onTap: navProvider.clearRouteToExplore,
-              child: const Text(
+              child: Text(
                 'Clear',
                 style: TextStyle(
-                  color: AppTheme.cyberBlue,
+                  color: AppTheme.crispAccent(context, AppTheme.cyberBlue),
                   fontSize: 10.5,
                   fontWeight: FontWeight.w700,
                 ),
@@ -854,8 +976,9 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
           ),
         ],
 
-        // Transit Schedules Section when Metro/Rail is selected
-        if (navProvider.travelMode == TravelMode.transit) ...[
+        // Transit Schedules Section already rendered above in Directions Mode when active
+        if (!navProvider.isDirectionsMode &&
+            navProvider.travelMode == TravelMode.transit) ...[
           const SizedBox(height: 8),
           _buildTransitRoutesSection(navProvider),
         ],
@@ -886,13 +1009,13 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
                   color: isSelected
-                      ? AppTheme.primaryBlue.withValues(alpha: 0.14)
-                      : Colors.white.withValues(alpha: 0.04),
+                      ? AppTheme.logoRoyalBlue.withValues(alpha: 0.12)
+                      : AppTheme.subtleFill(context, alpha: 0.045),
                   borderRadius: BorderRadius.circular(11),
                   border: Border.all(
                     color: isSelected
-                        ? AppTheme.primaryBlue
-                        : Colors.white.withValues(alpha: 0.09),
+                        ? AppTheme.logoRoyalBlue
+                        : AppTheme.subtleBorder(context, alpha: 0.12),
                     width: isSelected ? 1.4 : 1.0,
                   ),
                 ),
@@ -909,8 +1032,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                           ),
                           child: Text(
                             navProvider.tr(route.routeBadge),
-                            style: const TextStyle(
-                              color: AppTheme.neonGreen,
+                            style: TextStyle(
+                              color: AppTheme.crispAccent(context, AppTheme.neonGreen),
                               fontSize: 9.5,
                               fontWeight: FontWeight.w700,
                             ),
@@ -926,7 +1049,7 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                           child: Text(
                             route.overallCongestion.label,
                             style: TextStyle(
-                              color: trafficColor,
+                              color: AppTheme.crispAccent(context, trafficColor),
                               fontSize: 9,
                               fontWeight: FontWeight.w700,
                             ),
@@ -935,8 +1058,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                         const Spacer(),
                         Text(
                           '${route.totalDurationMins} min',
-                          style: const TextStyle(
-                            color: AppTheme.cyberBlue,
+                          style: TextStyle(
+                            color: AppTheme.crispAccent(context, AppTheme.cyberBlue),
                             fontWeight: FontWeight.w800,
                             fontSize: 13.5,
                           ),
@@ -948,8 +1071,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                       navProvider.tr(route.name),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AppTheme.textPrimary,
+                      style: TextStyle(
+                        color: AppTheme.inkPrimary(context),
                         fontWeight: FontWeight.w700,
                         fontSize: 12.5,
                       ),
@@ -959,8 +1082,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                       '${route.totalDistanceKm} km · ${route.trafficSignals.length} ${navProvider.tr('Signals')} · ${route.speedCameras.length} ${navProvider.tr('Radars')} · ${route.incidents.length} ${navProvider.tr('Diversions')} · ${route.tollPlazas.length} ${navProvider.tr('Tolls')}',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AppTheme.textSecondary,
+                      style: TextStyle(
+                        color: AppTheme.inkSecondary(context),
                         fontSize: 10,
                       ),
                     ),
@@ -1065,14 +1188,14 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
     if (navProvider.isLoadingTransit) {
       return Container(
         padding: const EdgeInsets.all(10),
-        decoration: AppTheme.subtleTileDecoration(),
-        child: const Row(
+        decoration: AppTheme.subtleTileDecoration(context: context),
+        child: Row(
           children: [
-            SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-            SizedBox(width: 8),
+            const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+            const SizedBox(width: 8),
             Text(
               'Loading Metro & Train timetables...',
-              style: TextStyle(color: AppTheme.textSecondary, fontSize: 10.5),
+              style: TextStyle(color: AppTheme.inkSecondary(context), fontSize: 10.5),
             ),
           ],
         ),
@@ -1082,18 +1205,19 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
 
     return Container(
       padding: const EdgeInsets.all(9),
-      decoration: AppTheme.subtleTileDecoration(),
+      decoration: AppTheme.subtleTileDecoration(context: context),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.directions_subway_rounded, color: AppTheme.cyberBlue, size: 14),
+              Icon(Icons.directions_subway_rounded,
+                  color: AppTheme.crispAccent(context, AppTheme.cyberBlue), size: 14),
               const SizedBox(width: 6),
               Text(
                 navProvider.tr('Public Transport').toUpperCase(),
-                style: const TextStyle(
-                  color: AppTheme.cyberBlue,
+                style: TextStyle(
+                  color: AppTheme.crispAccent(context, AppTheme.cyberBlue),
                   fontSize: 9.5,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.6,
@@ -1112,13 +1236,13 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
                   color: selected
-                      ? AppTheme.cyberBlue.withValues(alpha: 0.14)
-                      : Colors.black.withValues(alpha: 0.25),
+                      ? AppTheme.logoRoyalBlue.withValues(alpha: 0.12)
+                      : AppTheme.subtleFill(context, alpha: 0.045),
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
                     color: selected
-                        ? AppTheme.cyberBlue.withValues(alpha: 0.6)
-                        : Colors.white.withValues(alpha: 0.08),
+                        ? AppTheme.logoRoyalBlue.withValues(alpha: 0.6)
+                        : AppTheme.subtleBorder(context, alpha: 0.12),
                   ),
                 ),
                 child: Column(
@@ -1131,8 +1255,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                             opt.summaryTitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: AppTheme.textPrimary,
+                            style: TextStyle(
+                              color: AppTheme.inkPrimary(context),
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
                             ),
@@ -1140,8 +1264,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                         ),
                         Text(
                           '${opt.totalDurationMins} min · ${opt.fareText}',
-                          style: const TextStyle(
-                            color: AppTheme.neonGreen,
+                          style: TextStyle(
+                            color: AppTheme.crispAccent(context, AppTheme.neonGreen),
                             fontSize: 10.5,
                             fontWeight: FontWeight.w800,
                           ),
@@ -1312,7 +1436,7 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
 
   Widget _buildCategoryResultsCard(NavigationProvider navProvider) {
     final category = navProvider.selectedPoiCategory!;
-    final color = _categoryColor(category);
+    final color = AppTheme.crispAccent(context, _categoryColor(category));
     final icon = _categoryIcon(category);
     final title = _categoryDisplayLabel(category);
     final pois = navProvider.visiblePois;
@@ -1320,7 +1444,7 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.04),
+        color: AppTheme.subtleFill(context, alpha: 0.045),
         borderRadius: BorderRadius.circular(11),
         border: Border.all(color: color.withValues(alpha: 0.35)),
       ),
@@ -1357,12 +1481,12 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
               InkWell(
                 onTap: () => navProvider.selectPoiCategory(null),
                 borderRadius: BorderRadius.circular(6),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                   child: Text(
                     'Clear',
                     style: TextStyle(
-                      color: AppTheme.textSecondary,
+                      color: AppTheme.inkSecondary(context),
                       fontSize: 10,
                       fontWeight: FontWeight.w700,
                     ),
@@ -1376,12 +1500,12 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
             LinearProgressIndicator(
               minHeight: 2.5,
               color: color,
-              backgroundColor: Colors.white12,
+              backgroundColor: AppTheme.subtleFill(context, alpha: 0.08),
             ),
             const SizedBox(height: 6),
             Text(
               'Fetching live $title near map area...',
-              style: const TextStyle(color: AppTheme.textSecondary, fontSize: 10),
+              style: TextStyle(color: AppTheme.inkSecondary(context), fontSize: 10),
             ),
           ] else if (pois.isEmpty) ...[
             const SizedBox(height: 6),
@@ -1390,7 +1514,7 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                 Expanded(
                   child: Text(
                     'No $title found in this area. Pan the map or tap Refresh.',
-                    style: const TextStyle(color: AppTheme.textSecondary, fontSize: 10.5),
+                    style: TextStyle(color: AppTheme.inkSecondary(context), fontSize: 10.5),
                   ),
                 ),
                 TextButton(
@@ -1407,9 +1531,9 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
             ),
           ] else ...[
             const SizedBox(height: 4),
-            const Text(
+            Text(
               'Highlighted on map · Tap any spot for contact & reviews',
-              style: TextStyle(color: AppTheme.textMuted, fontSize: 9.5),
+              style: TextStyle(color: AppTheme.inkMuted(context), fontSize: 9.5),
             ),
             const SizedBox(height: 6),
             ConstrainedBox(
@@ -1417,7 +1541,7 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
               child: ListView.separated(
                 shrinkWrap: true,
                 itemCount: pois.length,
-                separatorBuilder: (_, _) => const Divider(color: Colors.white10, height: 1),
+                separatorBuilder: (_, _) => Divider(color: AppTheme.dividerColor(context), height: 1),
                 itemBuilder: (context, idx) {
                   final poi = pois[idx];
                   final isSelected = navProvider.selectedPoi?.id == poi.id;
@@ -1469,8 +1593,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                         poi.title,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: AppTheme.textPrimary,
+                                        style: TextStyle(
+                                          color: AppTheme.inkPrimary(context),
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.w700,
                                         ),
@@ -1512,8 +1636,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                   poi.address,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: AppTheme.textSecondary,
+                                  style: TextStyle(
+                                    color: AppTheme.inkSecondary(context),
                                     fontSize: 9.5,
                                   ),
                                 ),
@@ -1526,9 +1650,12 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                           : (poi.transitDepartures.isNotEmpty
                                               ? Icons.schedule_rounded
                                               : Icons.info_outline_rounded),
-                                      color: poi.phone.trim().isNotEmpty
-                                          ? AppTheme.neonGreen
-                                          : AppTheme.cyberBlue,
+                                      color: AppTheme.crispAccent(
+                                        context,
+                                        poi.phone.trim().isNotEmpty
+                                            ? AppTheme.neonGreen
+                                            : AppTheme.cyberBlue,
+                                      ),
                                       size: 11,
                                     ),
                                     const SizedBox(width: 4),
@@ -1539,8 +1666,8 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                           color: poi.phone.trim().isNotEmpty
-                                              ? AppTheme.neonGreen
-                                              : AppTheme.textSecondary,
+                                              ? AppTheme.crispAccent(context, AppTheme.neonGreen)
+                                              : AppTheme.inkSecondary(context),
                                           fontSize: 9.5,
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -1644,13 +1771,13 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
       children: [
         Row(
           children: [
-            const Expanded(
+            Expanded(
               child: Text(
                 'EXPLORE & QUICK DIRECTIONS',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: AppTheme.textMuted,
+                  color: AppTheme.inkMuted(context),
                   fontSize: 10,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.7,
@@ -1660,33 +1787,41 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
             const SizedBox(width: 6),
             InkWell(
               onTap: navProvider.toggleAllSignalsBoard,
-              borderRadius: BorderRadius.circular(6),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                child: Builder(
-                  builder: (context) {
-                    final nextSig = navProvider.nextTrafficSignal;
-                    final sigColor = nextSig == null
+              borderRadius: BorderRadius.circular(999),
+              child: Builder(
+                builder: (context) {
+                  final nextSig = navProvider.nextTrafficSignal;
+                  final sigColor = AppTheme.crispAccent(
+                    context,
+                    nextSig == null
                         ? AppTheme.neonGreen
                         : (nextSig.currentState == SignalLightState.red
                             ? AppTheme.signalRed
                             : (nextSig.currentState == SignalLightState.yellow
                                 ? AppTheme.neonAmber
-                                : AppTheme.neonGreen));
-                    final label = nextSig != null
-                        ? '${navProvider.buildings3D.length} 3D · ${nextSig.remainingSeconds}s (${navProvider.activeSignals.length} Signals)'
-                        : '${navProvider.buildings3D.length} 3D · ${navProvider.activeSignals.length} Signals';
-                    return Text(
+                                : AppTheme.neonGreen)),
+                  );
+                  final label = nextSig != null
+                      ? '${navProvider.buildings3D.length} 3D · ${nextSig.remainingSeconds}s (${navProvider.activeSignals.length} Signals)'
+                      : '${navProvider.buildings3D.length} 3D · ${navProvider.activeSignals.length} Signals';
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                    decoration: BoxDecoration(
+                      color: sigColor.withValues(alpha: 0.11),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: sigColor.withValues(alpha: 0.35)),
+                    ),
+                    child: Text(
                       label,
                       style: TextStyle(
                         color: sigColor,
-                        fontSize: 10,
+                        fontSize: 9.5,
                         fontWeight: FontWeight.w700,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  );
+                },
               ),
             ),
           ],
@@ -1698,7 +1833,7 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
               child: ElevatedButton.icon(
                 onPressed: navProvider.toggleDirectionsMode,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.primaryBlue,
+                  backgroundColor: AppTheme.logoRoyalBlue,
                   foregroundColor: Colors.white,
                   elevation: 0,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -1717,18 +1852,18 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                 onPressed: navProvider.openTransitPlanner,
                 style: OutlinedButton.styleFrom(
                   foregroundColor: navProvider.showTransitOverlay
-                      ? AppTheme.cyberBlue
-                      : AppTheme.textPrimary,
+                      ? AppTheme.crispAccent(context, AppTheme.cyberBlue)
+                      : AppTheme.inkPrimary(context),
                   side: BorderSide(
-                    color: AppTheme.cyberBlue.withValues(
-                      alpha: navProvider.showTransitOverlay ? 0.9 : 0.55,
+                    color: AppTheme.logoRoyalBlue.withValues(
+                      alpha: navProvider.showTransitOverlay ? 0.9 : 0.45,
                     ),
                   ),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   padding: const EdgeInsets.symmetric(vertical: 9),
                 ),
-                icon: const Icon(Icons.directions_subway_rounded,
-                    size: 14, color: AppTheme.cyberBlue),
+                icon: Icon(Icons.directions_subway_rounded,
+                    size: 14, color: AppTheme.crispAccent(context, AppTheme.cyberBlue)),
                 label: Text(
                   navProvider.tr('Transit'),
                   maxLines: 1,
@@ -1744,13 +1879,13 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                   setState(() => _aiPromptMode = true);
                 },
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: AppTheme.textPrimary,
-                  side: BorderSide(color: AppTheme.deepPurpleAccent.withValues(alpha: 0.65)),
+                  foregroundColor: AppTheme.inkPrimary(context),
+                  side: BorderSide(color: AppTheme.logoPurple.withValues(alpha: 0.50)),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   padding: const EdgeInsets.symmetric(vertical: 9),
                 ),
-                icon: const Icon(Icons.auto_awesome_rounded,
-                    size: 14, color: AppTheme.deepPurpleAccent),
+                icon: Icon(Icons.auto_awesome_rounded,
+                    size: 14, color: AppTheme.crispAccent(context, AppTheme.deepPurpleAccent)),
                 label: const Text(
                   'AI Co-Pilot',
                   maxLines: 1,
@@ -1768,13 +1903,14 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
           children: quickDestinations.map((place) {
             return ActionChip(
               visualDensity: VisualDensity.compact,
-              backgroundColor: Colors.white.withValues(alpha: 0.05),
-              side: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
-              avatar: const Icon(Icons.place_outlined, color: AppTheme.cyberBlue, size: 13),
+              backgroundColor: AppTheme.subtleFill(context, alpha: 0.05),
+              side: BorderSide(color: AppTheme.subtleBorder(context, alpha: 0.13)),
+              avatar: Icon(Icons.place_outlined,
+                  color: AppTheme.crispAccent(context, AppTheme.cyberBlue), size: 13),
               label: Text(
                 place.title.split(',').first,
-                style: const TextStyle(
-                  color: AppTheme.textPrimary,
+                style: TextStyle(
+                  color: AppTheme.inkPrimary(context),
                   fontSize: 10,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1790,18 +1926,22 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
   Widget _buildCollapsedDirectionsSummary(NavigationProvider navProvider) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: AppTheme.subtleTileDecoration(),
+      decoration: AppTheme.subtleTileDecoration(context: context),
       child: Row(
         children: [
-          Icon(navProvider.travelMode.icon, color: AppTheme.cyberBlue, size: 15),
+          Icon(
+            navProvider.travelMode.icon,
+            color: AppTheme.crispAccent(context, AppTheme.cyberBlue),
+            size: 15,
+          ),
           const SizedBox(width: 7),
           Expanded(
             child: Text(
               '${navProvider.originPlace.title.split(',').first} → ${navProvider.destinationPlace.title.split(',').first}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: AppTheme.textPrimary,
+              style: TextStyle(
+                color: AppTheme.inkPrimary(context),
                 fontSize: 11.5,
                 fontWeight: FontWeight.w700,
               ),
@@ -1814,13 +1954,13 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
               decoration: BoxDecoration(
-                color: AppTheme.primaryBlue.withValues(alpha: 0.18),
+                color: AppTheme.logoRoyalBlue.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(6),
               ),
-              child: const Text(
+              child: Text(
                 'Edit',
                 style: TextStyle(
-                  color: AppTheme.cyberBlue,
+                  color: AppTheme.crispAccent(context, AppTheme.cyberBlue),
                   fontSize: 10,
                   fontWeight: FontWeight.w800,
                 ),
@@ -1833,70 +1973,191 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
   }
 
   Widget _buildDirectionsPlanner(NavigationProvider navProvider) {
+    final light = AppTheme.isLight(context);
+    final accentBlue = AppTheme.crispAccent(context, AppTheme.logoRoyalBlue);
+    final accentAmber = AppTheme.crispAccent(context, AppTheme.neonAmber);
+
     return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: AppTheme.subtleTileDecoration(),
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: light
+            ? const Color(0xFFF4F7FC)
+            : Colors.white.withValues(alpha: 0.045),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.subtleBorder(context, alpha: 0.14)),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Planner top header row
+          Row(
+            children: [
+              Text(
+                'PLAN ROUTE',
+                style: TextStyle(
+                  color: AppTheme.inkMuted(context),
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.9,
+                ),
+              ),
+              const Spacer(),
+              InkWell(
+                onTap: () {
+                  setState(() => _showSuggestions = false);
+                  navProvider.toggleDirectionsMode();
+                },
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  child: Text(
+                    'Close',
+                    style: TextStyle(
+                      color: AppTheme.inkSecondary(context),
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+
+          // Crisp Travel Mode Selector Pills
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
             child: Row(
               children: TravelMode.values.map((mode) {
                 final selected = navProvider.travelMode == mode;
                 return Padding(
-                  padding: const EdgeInsets.only(right: 5),
-                  child: ChoiceChip(
-                    selected: selected,
-                    showCheckmark: false,
-                    visualDensity: VisualDensity.compact,
-                    avatar: Icon(
-                      mode.icon,
-                      size: 13,
-                      color: selected ? Colors.white : AppTheme.textSecondary,
-                    ),
-                    label: Text(
-                      mode.label,
-                      style: TextStyle(
-                        color: selected ? Colors.white : AppTheme.textPrimary,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: () {
+                        setState(() => _showSuggestions = false);
+                        navProvider.setTravelMode(mode);
+                      },
+                      borderRadius: BorderRadius.circular(10),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? AppTheme.logoRoyalBlue
+                              : (light
+                                  ? Colors.white
+                                  : Colors.white.withValues(alpha: 0.06)),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: selected
+                                ? AppTheme.logoRoyalBlue
+                                : AppTheme.subtleBorder(context, alpha: 0.14),
+                          ),
+                          boxShadow: selected
+                              ? [
+                                  BoxShadow(
+                                    color: AppTheme.logoRoyalBlue.withValues(alpha: 0.24),
+                                    blurRadius: 8,
+                                    offset: const Offset(0, 2),
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              mode.icon,
+                              size: 13.5,
+                              color: selected
+                                  ? Colors.white
+                                  : AppTheme.inkSecondary(context),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              mode.label,
+                              style: TextStyle(
+                                color: selected
+                                    ? Colors.white
+                                    : AppTheme.inkPrimary(context),
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                    selectedColor: AppTheme.primaryBlue,
-                    backgroundColor: Colors.white.withValues(alpha: 0.06),
-                    side: BorderSide(
-                      color: selected
-                          ? AppTheme.primaryBlue
-                          : Colors.white.withValues(alpha: 0.10),
-                    ),
-                    onSelected: (_) => navProvider.setTravelMode(mode),
                   ),
                 );
               }).toList(),
             ),
           ),
-          const SizedBox(height: 7),
+
+          const SizedBox(height: 10),
+
+          // Origin & Destination Fields + Connector Rail + Swap & Avoid Tolls
           Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
+              // Visual Origin -> Destination vertical rail
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.trip_origin_rounded,
+                      color: AppTheme.crispAccent(context, AppTheme.neonGreen),
+                      size: 13,
+                    ),
+                    Container(
+                      width: 1.5,
+                      height: 18,
+                      margin: const EdgeInsets.symmetric(vertical: 2),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            AppTheme.crispAccent(context, AppTheme.neonGreen),
+                            AppTheme.crispAccent(context, AppTheme.signalRed),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      Icons.location_on_rounded,
+                      color: AppTheme.crispAccent(context, AppTheme.signalRed),
+                      size: 14,
+                    ),
+                  ],
+                ),
+              ),
               Expanded(
                 child: Column(
                   children: [
                     _waypointPill(
-                      icon: Icons.trip_origin_rounded,
-                      color: AppTheme.neonGreen,
+                      label: 'Origin',
                       text: navProvider.originPlace.title,
+                      isActiveTarget: _showSuggestions && _pickingOrigin,
                       onTap: () => setState(() {
                         _pickingOrigin = true;
                         _aiPromptMode = false;
                         _showSuggestions = true;
                       }),
                     ),
-                    const SizedBox(height: 5),
+                    const SizedBox(height: 6),
                     _waypointPill(
-                      icon: Icons.location_on_rounded,
-                      color: AppTheme.signalRed,
+                      label: 'Destination',
                       text: navProvider.destinationPlace.title,
+                      isActiveTarget: _showSuggestions && !_pickingOrigin,
                       onTap: () => setState(() {
                         _pickingOrigin = false;
                         _aiPromptMode = false;
@@ -1906,38 +2167,51 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
                   ],
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  IconButton(
-                    onPressed: navProvider.swapOriginAndDestination,
-                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                    padding: EdgeInsets.zero,
-                    tooltip: 'Swap',
-                    icon: const Icon(Icons.swap_vert_rounded, color: AppTheme.cyberBlue, size: 20),
+                  Material(
+                    color: light
+                        ? Colors.white
+                        : Colors.white.withValues(alpha: 0.08),
+                    shape: CircleBorder(
+                      side: BorderSide(color: AppTheme.subtleBorder(context, alpha: 0.16)),
+                    ),
+                    child: IconButton(
+                      onPressed: navProvider.swapOriginAndDestination,
+                      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                      padding: EdgeInsets.zero,
+                      tooltip: 'Swap',
+                      icon: Icon(Icons.swap_vert_rounded, color: accentBlue, size: 18),
+                    ),
                   ),
+                  const SizedBox(height: 6),
                   InkWell(
                     onTap: navProvider.toggleAvoidTolls,
+                    borderRadius: BorderRadius.circular(8),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
                       decoration: BoxDecoration(
                         color: navProvider.avoidTolls
-                            ? AppTheme.neonAmber.withValues(alpha: 0.16)
-                            : Colors.white.withValues(alpha: 0.06),
-                        borderRadius: BorderRadius.circular(6),
+                            ? accentAmber.withValues(alpha: 0.15)
+                            : (light
+                                ? Colors.white
+                                : Colors.white.withValues(alpha: 0.06)),
+                        borderRadius: BorderRadius.circular(8),
                         border: Border.all(
                           color: navProvider.avoidTolls
-                              ? AppTheme.neonAmber
-                              : Colors.white.withValues(alpha: 0.12),
+                              ? accentAmber
+                              : AppTheme.subtleBorder(context, alpha: 0.16),
                         ),
                       ),
                       child: Text(
                         navProvider.tr('Avoid Tolls'),
                         style: TextStyle(
                           color: navProvider.avoidTolls
-                              ? AppTheme.neonAmber
-                              : AppTheme.textSecondary,
-                          fontSize: 9,
+                              ? accentAmber
+                              : AppTheme.inkSecondary(context),
+                          fontSize: 9.5,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -1947,45 +2221,94 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
               ),
             ],
           ),
-          const SizedBox(height: 7),
+
+          const SizedBox(height: 10),
+
+          // Signature HyperMaps Logo-Gradient Route Action CTA
           SizedBox(
             width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: navProvider.isRoutingBusy
-                  ? null
-                  : () async {
-                      setState(() => _editingDirections = false);
-                      await navProvider.planCustomRoute();
-                    },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.neonGreen,
-                foregroundColor: Colors.black,
-                elevation: 0,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-                padding: const EdgeInsets.symmetric(vertical: 8),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(11),
+                gradient: navProvider.isRoutingBusy
+                    ? null
+                    : const LinearGradient(
+                        colors: [
+                          AppTheme.logoAzure,
+                          AppTheme.logoRoyalBlue,
+                          AppTheme.logoIndigo,
+                        ],
+                      ),
+                color: navProvider.isRoutingBusy
+                    ? AppTheme.subtleFill(context, alpha: 0.12)
+                    : null,
+                boxShadow: navProvider.isRoutingBusy
+                    ? null
+                    : [
+                        BoxShadow(
+                          color: AppTheme.logoRoyalBlue.withValues(alpha: 0.28),
+                          blurRadius: 10,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
               ),
-              icon: const Icon(Icons.route_rounded, size: 15),
-              label: Text(
-                navProvider.tr('Find Shortest & Fastest Roads'),
-                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+              child: ElevatedButton.icon(
+                onPressed: navProvider.isRoutingBusy
+                    ? null
+                    : () async {
+                        setState(() {
+                          _editingDirections = false;
+                          _showSuggestions = false;
+                        });
+                        await navProvider.planCustomRoute();
+                      },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.transparent,
+                  shadowColor: Colors.transparent,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                  padding: const EdgeInsets.symmetric(vertical: 10.5),
+                ),
+                icon: Icon(
+                  navProvider.travelMode == TravelMode.transit
+                      ? Icons.directions_subway_rounded
+                      : Icons.route_rounded,
+                  size: 16,
+                ),
+                label: Text(
+                  navProvider.travelMode == TravelMode.transit
+                      ? navProvider.tr('Find Metro, Rail & Transit')
+                      : navProvider.tr('Find Shortest & Fastest Roads'),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.1,
+                  ),
+                ),
               ),
             ),
           ),
+
           if (navProvider.pitStops.isNotEmpty) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Wrap(
-              spacing: 4,
-              runSpacing: 4,
+              spacing: 5,
+              runSpacing: 5,
               children: navProvider.pitStops.asMap().entries.map((entry) {
                 return Chip(
                   visualDensity: VisualDensity.compact,
-                  backgroundColor: AppTheme.neonAmber.withValues(alpha: 0.14),
-                  side: BorderSide(color: AppTheme.neonAmber.withValues(alpha: 0.55)),
+                  backgroundColor: accentAmber.withValues(alpha: 0.14),
+                  side: BorderSide(color: accentAmber.withValues(alpha: 0.55)),
                   label: Text(
                     'Stop ${entry.key + 1}: ${entry.value.title}',
-                    style: const TextStyle(color: AppTheme.textPrimary, fontSize: 10),
+                    style: TextStyle(color: AppTheme.inkPrimary(context), fontSize: 10),
                   ),
-                  deleteIcon: const Icon(Icons.close, size: 13, color: AppTheme.textSecondary),
+                  deleteIcon: Icon(
+                    Icons.close,
+                    size: 13,
+                    color: AppTheme.inkSecondary(context),
+                  ),
                   onDeleted: () => navProvider.removePitStop(entry.key),
                 );
               }).toList(),
@@ -1997,38 +2320,73 @@ class _SearchAndRoutePanelState extends State<SearchAndRoutePanel> {
   }
 
   Widget _waypointPill({
-    required IconData icon,
-    required Color color,
+    required String label,
     required String text,
     required VoidCallback onTap,
+    bool isActiveTarget = false,
   }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.05),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, color: color, size: 14),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: AppTheme.textPrimary,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
+    final light = AppTheme.isLight(context);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(9),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: light
+                ? Colors.white
+                : Colors.white.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: isActiveTarget
+                  ? AppTheme.logoRoyalBlue
+                  : AppTheme.subtleBorder(context, alpha: 0.14),
+              width: isActiveTarget ? 1.4 : 1.0,
+            ),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label.toUpperCase(),
+                      style: TextStyle(
+                        color: isActiveTarget
+                            ? AppTheme.logoRoyalBlue
+                            : AppTheme.inkMuted(context),
+                        fontSize: 8,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppTheme.inkPrimary(context),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ),
-          ],
+              Icon(
+                Icons.edit_rounded,
+                size: 13,
+                color: isActiveTarget
+                    ? AppTheme.logoRoyalBlue
+                    : AppTheme.inkMuted(context),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -2050,18 +2408,24 @@ class _CompactHeaderIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return IconButton(
-      onPressed: onPressed,
-      tooltip: tooltip,
-      style: IconButton.styleFrom(
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        minimumSize: const Size(26, 26),
-        padding: const EdgeInsets.all(2),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 1.5),
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: AppTheme.subtleFill(context, alpha: 0.045),
+          shape: const CircleBorder(),
+          child: InkWell(
+            onTap: onPressed,
+            customBorder: const CircleBorder(),
+            child: SizedBox(
+              width: 28,
+              height: 28,
+              child: Icon(icon, color: color, size: 15.5),
+            ),
+          ),
+        ),
       ),
-      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
-      padding: const EdgeInsets.all(2),
-      visualDensity: VisualDensity.compact,
-      icon: Icon(icon, color: color, size: 17),
     );
   }
 }
@@ -2077,20 +2441,22 @@ class _LanguageDropdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final light = AppTheme.isLight(context);
+    final accent = AppTheme.crispAccent(context, AppTheme.cyberBlue);
     return Container(
       padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 7, vertical: 2),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.06),
+        color: AppTheme.subtleFill(context, alpha: 0.055),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+        border: Border.all(color: AppTheme.subtleBorder(context, alpha: 0.14)),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           value: navProvider.translationService.currentLanguageCode,
           isDense: true,
-          dropdownColor: AppTheme.surfaceDark,
-          icon: Icon(Icons.translate_rounded, color: AppTheme.cyberBlue, size: compact ? 13 : 14),
-          style: const TextStyle(color: AppTheme.textPrimary, fontSize: 11, fontWeight: FontWeight.bold),
+          dropdownColor: light ? Colors.white : AppTheme.surfaceDark,
+          icon: Icon(Icons.translate_rounded, color: accent, size: compact ? 13 : 14),
+          style: TextStyle(color: AppTheme.inkPrimary(context), fontSize: 11, fontWeight: FontWeight.bold),
           items: TranslationService.supportedLanguages.map((lang) {
             return DropdownMenuItem<String>(
               value: lang.code,
@@ -2102,8 +2468,8 @@ class _LanguageDropdown extends StatelessWidget {
               return Center(
                 child: Text(
                   lang.code.toUpperCase(),
-                  style: const TextStyle(
-                    color: AppTheme.cyberBlue,
+                  style: TextStyle(
+                    color: accent,
                     fontSize: 10.5,
                     fontWeight: FontWeight.w800,
                   ),

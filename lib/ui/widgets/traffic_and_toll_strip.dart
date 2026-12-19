@@ -73,6 +73,7 @@ class TrafficAndTollStrip extends StatelessWidget {
           vertical: compact ? 6 : 8,
         ),
         decoration: AppTheme.glassCardDecoration(
+          context: context,
           glowColor: divCount > 0 || isOverLimit
               ? AppTheme.signalRed
               : (nextToll != null && nextToll.distanceMeters <= 1500
@@ -125,7 +126,7 @@ class TrafficAndTollStrip extends StatelessWidget {
             else
               _InfoBadge(
                 icon: Icons.traffic_rounded,
-                color: Colors.white54,
+                color: AppTheme.inkMuted(context),
                 label: nav.tr("0 Signals Ahead"),
               ),
 
@@ -167,12 +168,14 @@ class _InfoBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final crisp = AppTheme.crispAccent(context, color);
+    final light = AppTheme.isLight(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
+        color: crisp.withValues(alpha: light ? 0.11 : 0.14),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.55)),
+        border: Border.all(color: crisp.withValues(alpha: light ? 0.42 : 0.55)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -182,14 +185,14 @@ class _InfoBadge extends StatelessWidget {
               width: 7,
               height: 7,
               decoration: BoxDecoration(
-                color: color,
+                color: crisp,
                 shape: BoxShape.circle,
-                boxShadow: [BoxShadow(color: color, blurRadius: 5)],
+                boxShadow: [BoxShadow(color: crisp.withValues(alpha: 0.65), blurRadius: 5)],
               ),
             ),
             const SizedBox(width: 5),
           ] else ...[
-            Icon(icon, color: color, size: 13),
+            Icon(icon, color: crisp, size: 13),
             const SizedBox(width: 4),
           ],
           Flexible(
@@ -198,7 +201,7 @@ class _InfoBadge extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: Colors.white,
+                color: AppTheme.inkPrimary(context),
                 fontSize: 10.5,
                 fontWeight: FontWeight.w700,
               ),

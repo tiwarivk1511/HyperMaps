@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
@@ -265,6 +267,52 @@ class PermissionsService {
   }
 
   Stream<Position> watchPositionStream() {
+    if (platform.isWindowsDesktop) {
+      // Avoid geolocator_windows' PositionChanged WinRT event channel, which emits
+      // on a non-platform thread and logs shell.cc(1197) errors in Flutter desktop.
+      // Polling getCurrentPosition() uses WinRT co_await on the apartment UI thread.
+      late StreamController<Position> controller;
+      Timer? timer;
+      bool inFlight = false;
+      bool cancelled = false;
+
+      Future<void> pollOnce() async {
+        if (cancelled || inFlight || isTestEnvironment) return;
+        inFlight = true;
+        try {
+          final position = await Geolocator.getCurrentPosition(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.bestForNavigation,
+              timeLimit: Duration(seconds: 6),
+            ),
+          );
+          if (!cancelled && !controller.isClosed) {
+            controller.add(position);
+          }
+        } catch (_) {
+          // Transient timeout/offline location fix; next poll retries quietly.
+        } finally {
+          inFlight = false;
+        }
+      }
+
+      controller = StreamController<Position>(
+        onListen: () {
+          pollOnce();
+          timer = Timer.periodic(
+            const Duration(milliseconds: 1500),
+            (_) => pollOnce(),
+          );
+        },
+        onCancel: () {
+          cancelled = true;
+          timer?.cancel();
+          timer = null;
+        },
+      );
+      return controller.stream;
+    }
+
     try {
       return Geolocator.getPositionStream(
         locationSettings: const LocationSettings(

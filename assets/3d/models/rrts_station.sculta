@@ -1,0 +1,15 @@
+units("m")
+def onion_dome(r, h, z0, mname, col, segs=28) = revolve([
+  (0, 0), (r * 0.90, 0), (r * 1.0, h * 0.24), (r * 0.95, h * 0.46),
+  (r * 0.70, h * 0.70), (r * 0.32, h * 0.88), (r * 0.10, h * 0.96), (0, h)
+], segs=segs) | move(0, 0, z0) | mat(mname, color=col, roughness=0.25, metallic=0.06)
+
+piers = [
+  cyl(0.85, 6.0, segs=14, at=(-9, 0, 3.0)),
+  cyl(0.85, 6.0, segs=14, at=(0, 0, 3.0)),
+  cyl(0.85, 6.0, segs=14, at=(9, 0, 3.0)),
+] | mat("rrts_pier", color=(0.64, 0.70, 0.78), roughness=0.75)
+deck = box(26, 9.5, 1.4, at=(0, 0, 6.4)) | mat("rrts_deck", color=(0.82, 0.88, 0.94), roughness=0.55)
+body = box(23, 8.6, 4.4, at=(0, 0, 9.2)) | mat("rrts_glass", color=(0.56, 0.85, 0.98), roughness=0.14, transmission=0.55, alpha=0.88)
+canopy = box(25.5, 10.6, 1.9, at=(0, 0, 12.2)) | bevel(top_rim, 0.75, segs=3)
+  | mat("rrts_cyan", color=(0.04, 0.62, 0.92), metallic=0.45, roughness=0.22)

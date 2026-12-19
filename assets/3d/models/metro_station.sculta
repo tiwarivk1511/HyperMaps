@@ -1,0 +1,59 @@
+units("m")
+def onion_dome(r, h, z0, mname, col, segs=28) = revolve([
+  (0, 0), (r * 0.90, 0), (r * 1.0, h * 0.24), (r * 0.95, h * 0.46),
+  (r * 0.70, h * 0.70), (r * 0.32, h * 0.88), (r * 0.10, h * 0.96), (0, h)
+], segs=segs) | move(0, 0, z0) | mat(mname, color=col, roughness=0.25, metallic=0.06)
+
+# Flared concrete viaduct piers + box-girder elevated guideway
+_pier_l = cyl(0.92, 5.4, segs=16, at=(-9.0, 0, 2.7)) | add(box(2.2, 5.2, 1.0, at=(-9.0, 0, 5.3)))
+_pier_c = cyl(0.92, 5.4, segs=16, at=(0.0, 0, 2.7)) | add(box(2.2, 5.2, 1.0, at=(0.0, 0, 5.3)))
+_pier_r = cyl(0.92, 5.4, segs=16, at=(9.0, 0, 2.7)) | add(box(2.2, 5.2, 1.0, at=(9.0, 0, 5.3)))
+piers = _pier_l | add(_pier_c) | add(_pier_r) | mat("ms_pier", color=(0.64, 0.69, 0.76), roughness=0.74)
+
+# Ground-to-concourse pedestrian escalator/stair entry foyers flanking station
+entry_wings = union([
+  box(4.4, 3.6, 5.8, at=(-9.8, -5.8, 2.9)) | bevel(top_rim, 0.25, segs=2),
+  box(4.4, 3.6, 5.8, at=(9.8, 5.8, 2.9)) | bevel(top_rim, 0.25, segs=2),
+]) | mat("ms_entry", color=(0.86, 0.90, 0.96), roughness=0.45)
+
+# Continuous elevated concrete viaduct deck extending beyond both platform ends
+viaduct_deck = box(34.0, 9.6, 1.35, at=(0, 0, 6.2))
+  | mat("ms_deck", color=(0.78, 0.83, 0.89), roughness=0.58)
+
+# Sleek modern silver-blue Metro train emerging cleanly along the platform track
+train_body = box(29.0, 2.9, 3.0, at=(1.8, -1.6, 8.35))
+  | bevel(sharp, 0.35, segs=2)
+  | mat("ms_train_silver", color=(0.95, 0.97, 0.99), metallic=0.45, roughness=0.22)
+train_stripe = box(29.2, 3.02, 0.52, at=(1.8, -1.6, 8.15))
+  | mat("ms_train_stripe", color=(0.06, 0.42, 0.92), metallic=0.35, roughness=0.25)
+train_headlight = box(0.28, 2.1, 0.45, at=(16.3, -1.6, 8.6))
+  | mat("ms_train_glow", color=(1.0, 0.96, 0.72), emissive=(1.0, 0.92, 0.55), emissive_strength=2.2)
+
+# Glass-walled elevated station concourse + warm platform light strip
+concourse_glass = box(23.5, 9.2, 4.6, at=(0, 0, 9.15))
+  | mat("ms_glass_wall", color=(0.56, 0.82, 0.98), roughness=0.12, transmission=0.60, alpha=0.78)
+platform_glow = box(24.0, 9.7, 0.35, at=(0, 0, 7.05))
+  | mat("ms_led_strip", color=(0.24, 0.80, 1.0), emissive=(0.18, 0.72, 1.0), emissive_strength=1.5)
+
+# Structural royal-blue fascia band + steel arch ribs
+fascia_band = box(25.2, 10.6, 0.85, at=(0, 0, 11.45))
+  | bevel(vertical, 0.3, segs=1)
+  | mat("ms_blue_fascia", color=(0.08, 0.40, 0.90), metallic=0.42, roughness=0.26)
+arch_ribs = union([
+  box(0.55, 11.4, 1.75, at=(-10.0, 0, 12.65)) | bevel(top_rim, 0.45, segs=3),
+  box(0.55, 11.4, 1.75, at=(-5.0, 0, 12.65)) | bevel(top_rim, 0.45, segs=3),
+  box(0.55, 11.4, 1.75, at=(0.0, 0, 12.65)) | bevel(top_rim, 0.45, segs=3),
+  box(0.55, 11.4, 1.75, at=(5.0, 0, 12.65)) | bevel(top_rim, 0.45, segs=3),
+  box(0.55, 11.4, 1.75, at=(10.0, 0, 12.65)) | bevel(top_rim, 0.45, segs=3),
+]) | mat("ms_steel_rib", color=(0.82, 0.87, 0.93), metallic=0.72, roughness=0.28)
+
+# Multi-tier aero-wing canopy roof + clear central skylight spine + Metro roof fin
+canopy_roof = box(25.8, 11.0, 1.15, at=(0, 0, 12.35))
+  | bevel(top_rim, 0.50, segs=3)
+  | mat("ms_canopy_silver", color=(0.91, 0.94, 0.98), metallic=0.38, roughness=0.24)
+skylight = box(21.0, 3.8, 1.10, at=(0, 0, 13.15))
+  | bevel(top_rim, 0.45, segs=3)
+  | mat("ms_skylight_cyan", color=(0.48, 0.84, 1.0), roughness=0.06, transmission=0.72, alpha=0.84)
+metro_fin = box(5.4, 0.55, 2.2, at=(0, -5.2, 13.8))
+  | bevel(top_rim, 0.2, segs=2)
+  | mat("ms_fin_blue", color=(0.06, 0.36, 0.88), metallic=0.4, roughness=0.25)

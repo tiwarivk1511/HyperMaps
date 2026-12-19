@@ -1,0 +1,20 @@
+units("m")
+def onion_dome(r, h, z0, mname, col, segs=28) = revolve([
+  (0, 0), (r * 0.90, 0), (r * 1.0, h * 0.24), (r * 0.95, h * 0.46),
+  (r * 0.70, h * 0.70), (r * 0.32, h * 0.88), (r * 0.10, h * 0.96), (0, h)
+], segs=segs) | move(0, 0, z0) | mat(mname, color=col, roughness=0.25, metallic=0.06)
+
+_wall = box(26, 17, 9.2, at=(0, 0, 4.6))
+_gate = box(5.6, 19.5, 5.6, at=(0, 0, 2.8))
+_tower_l = cyl(3.1, 14.2, segs=16, at=(-12.6, -8.2, 7.1))
+_tower_r = cyl(3.1, 14.2, segs=16, at=(12.6, -8.2, 7.1))
+_tower_bl = cyl(2.9, 12.5, segs=16, at=(-12.6, 8.2, 6.25))
+_tower_br = cyl(2.9, 12.5, segs=16, at=(12.6, 8.2, 6.25))
+_center_keep = box(10, 8, 12.5, at=(0, -3.5, 6.25))
+walls = _wall | cut(_gate) | add(_tower_l) | add(_tower_r) | add(_tower_bl) | add(_tower_br) | add(_center_keep)
+  | mat("rf_red_sandstone", color=(0.74, 0.25, 0.18), roughness=0.72)
+domes = union([
+  onion_dome(2.4, 4.0, 14.0, "rf_dome", (0.97, 0.96, 0.93)) | move(-12.6, -8.2, 0),
+  onion_dome(2.4, 4.0, 14.0, "rf_dome", (0.97, 0.96, 0.93)) | move(12.6, -8.2, 0),
+  onion_dome(2.6, 4.4, 12.4, "rf_dome", (0.97, 0.96, 0.93)) | move(0, -3.5, 0),
+]) | mat("rf_dome_white", color=(0.97, 0.96, 0.93), roughness=0.26)

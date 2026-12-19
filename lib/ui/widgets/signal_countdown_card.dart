@@ -45,8 +45,8 @@ class SignalCountdownCard extends StatelessWidget {
 
     if (signal == null) return const SizedBox.shrink();
 
-    final statusColor = _stateColor(signal.currentState);
-    final nextColor = _stateColor(signal.nextPhaseState);
+    final statusColor = AppTheme.crispAccent(context, _stateColor(signal.currentState));
+    final nextColor = AppTheme.crispAccent(context, _stateColor(signal.nextPhaseState));
     final stateLabel = _stateLabel(signal.currentState, navProvider);
     final nextLabel = _stateLabel(signal.nextPhaseState, navProvider);
     final cardWidth = maxWidth ?? (compact ? 280.0 : 335.0);
@@ -56,6 +56,7 @@ class SignalCountdownCard extends StatelessWidget {
       width: cardWidth,
       padding: EdgeInsets.all(compact ? 12 : 16),
       decoration: AppTheme.glassCardDecoration(
+        context: context,
         glowColor: statusColor,
         showGlow: true,
       ),
@@ -83,8 +84,8 @@ class SignalCountdownCard extends StatelessWidget {
                       navProvider.tr(signal.junctionName),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: AppTheme.inkPrimary(context),
                         fontWeight: FontWeight.bold,
                         fontSize: 13,
                       ),
@@ -96,9 +97,12 @@ class SignalCountdownCard extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: isExplore
-                            ? AppTheme.cyberBlue
-                            : (gw.waitCycles == 0 ? AppTheme.neonGreen : AppTheme.neonAmber),
+                        color: AppTheme.crispAccent(
+                          context,
+                          isExplore
+                              ? AppTheme.cyberBlue
+                              : (gw.waitCycles == 0 ? AppTheme.neonGreen : AppTheme.neonAmber),
+                        ),
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
                       ),
@@ -122,10 +126,10 @@ class SignalCountdownCard extends StatelessWidget {
                       decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
                     ),
                     const SizedBox(width: 4),
-                    const Text(
+                    Text(
                       "LIVE",
                       style: TextStyle(
-                        color: Colors.white,
+                        color: AppTheme.inkPrimary(context),
                         fontSize: 8.5,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 0.6,
@@ -142,7 +146,7 @@ class SignalCountdownCard extends StatelessWidget {
                   navProvider.showAllSignalsBoard
                       ? Icons.keyboard_arrow_up_rounded
                       : Icons.format_list_numbered_rounded,
-                  color: AppTheme.cyberBlue,
+                  color: AppTheme.crispAccent(context, AppTheme.cyberBlue),
                   size: 20,
                 ),
               ),
@@ -150,7 +154,7 @@ class SignalCountdownCard extends StatelessWidget {
           ),
 
           const SizedBox(height: 10),
-          const Divider(color: AppTheme.surfaceBorder, height: 1),
+          Divider(color: AppTheme.dividerColor(context), height: 1),
           const SizedBox(height: 10),
 
           // Primary Signal Countdown Ring + Green Wave Speed Band
@@ -164,6 +168,7 @@ class SignalCountdownCard extends StatelessWidget {
                   painter: _CountdownRingPainter(
                     progress: signal.phaseProgress,
                     color: statusColor,
+                    trackColor: AppTheme.subtleBorder(context, alpha: 0.16),
                   ),
                   child: Center(
                     child: AnimatedSwitcher(
@@ -249,7 +254,7 @@ class SignalCountdownCard extends StatelessWidget {
                               ? "${gw.minSpeedKmH}–${gw.maxSpeedKmH} km/h"
                               : "0 km/h",
                           style: TextStyle(
-                            color: Colors.white,
+                            color: AppTheme.inkPrimary(context),
                             fontSize: compact ? 14 : 16,
                             fontWeight: FontWeight.w900,
                           ),
@@ -283,7 +288,7 @@ class SignalCountdownCard extends StatelessWidget {
                   child: LinearProgressIndicator(
                     value: signal.phaseProgress,
                     minHeight: 4.5,
-                    backgroundColor: Colors.white10,
+                    backgroundColor: AppTheme.subtleFill(context, alpha: 0.08),
                     valueColor: AlwaysStoppedAnimation<Color>(statusColor),
                   ),
                 ),
@@ -292,7 +297,7 @@ class SignalCountdownCard extends StatelessWidget {
               Text(
                 "${signal.roadClass.isNotEmpty ? '${signal.roadClass.toUpperCase()} · ' : ''}Cycle ${signal.totalCycleSeconds}s",
                 style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.6),
+                  color: AppTheme.inkMuted(context),
                   fontSize: 9,
                   fontWeight: FontWeight.w700,
                 ),
@@ -307,9 +312,9 @@ class SignalCountdownCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
               decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.42),
+                color: AppTheme.subtleFill(context, alpha: 0.045),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.white10),
+                border: Border.all(color: AppTheme.subtleBorder(context, alpha: 0.12)),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -323,7 +328,7 @@ class SignalCountdownCard extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.55),
+                            color: AppTheme.inkMuted(context),
                             fontSize: 8.5,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 0.7,
@@ -360,7 +365,7 @@ class SignalCountdownCard extends StatelessWidget {
                   const SizedBox(height: 7),
                   Row(
                     children: signal.laneSignals.map((laneSig) {
-                      final lColor = _stateColor(laneSig.state);
+                      final lColor = AppTheme.crispAccent(context, _stateColor(laneSig.state));
                       final isGo = laneSig.state == SignalLightState.green;
                       IconData lIcon = Icons.arrow_upward_rounded;
                       String shortLabel = 'Thru';
@@ -379,11 +384,11 @@ class SignalCountdownCard extends StatelessWidget {
                           decoration: BoxDecoration(
                             color: isGo
                                 ? AppTheme.neonGreen.withValues(alpha: 0.14)
-                                : Colors.white.withValues(alpha: 0.04),
+                                : AppTheme.subtleFill(context, alpha: 0.045),
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(
                               color: isGo
-                                  ? AppTheme.neonGreen.withValues(alpha: 0.7)
+                                  ? AppTheme.crispAccent(context, AppTheme.neonGreen).withValues(alpha: 0.7)
                                   : lColor.withValues(alpha: 0.25),
                             ),
                           ),
@@ -402,7 +407,9 @@ class SignalCountdownCard extends StatelessWidget {
                                     Text(
                                       shortLabel,
                                       style: TextStyle(
-                                        color: Colors.white.withValues(alpha: isGo ? 0.95 : 0.6),
+                                        color: isGo
+                                            ? AppTheme.inkPrimary(context)
+                                            : AppTheme.inkSecondary(context),
                                         fontSize: 8.5,
                                         fontWeight: FontWeight.w700,
                                         height: 1.0,
@@ -437,7 +444,7 @@ class SignalCountdownCard extends StatelessWidget {
             Text(
               navProvider.tr("Upcoming Signals").toUpperCase(),
               style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.55),
+                color: AppTheme.inkMuted(context),
                 fontSize: 9,
                 fontWeight: FontWeight.bold,
                 letterSpacing: 1.0,
@@ -446,7 +453,7 @@ class SignalCountdownCard extends StatelessWidget {
             const SizedBox(height: 6),
             Row(
               children: upcoming.skip(1).take(3).map((sig) {
-                final c = _stateColor(sig.currentState);
+                final c = AppTheme.crispAccent(context, _stateColor(sig.currentState));
                 return Expanded(
                   child: Container(
                     margin: const EdgeInsets.only(right: 6),
@@ -484,7 +491,7 @@ class SignalCountdownCard extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.7),
+                            color: AppTheme.inkSecondary(context),
                             fontSize: 9,
                           ),
                         ),
@@ -504,8 +511,13 @@ class SignalCountdownCard extends StatelessWidget {
 class _CountdownRingPainter extends CustomPainter {
   final double progress;
   final Color color;
+  final Color trackColor;
 
-  const _CountdownRingPainter({required this.progress, required this.color});
+  const _CountdownRingPainter({
+    required this.progress,
+    required this.color,
+    required this.trackColor,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -513,7 +525,7 @@ class _CountdownRingPainter extends CustomPainter {
     final radius = (size.width / 2) - 4;
 
     final trackPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.12)
+      ..color = trackColor
       ..style = PaintingStyle.stroke
       ..strokeWidth = 5;
     canvas.drawCircle(center, radius, trackPaint);

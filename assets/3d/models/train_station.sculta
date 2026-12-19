@@ -1,0 +1,12 @@
+units("m")
+def onion_dome(r, h, z0, mname, col, segs=28) = revolve([
+  (0, 0), (r * 0.90, 0), (r * 1.0, h * 0.24), (r * 0.95, h * 0.46),
+  (r * 0.70, h * 0.70), (r * 0.32, h * 0.88), (r * 0.10, h * 0.96), (0, h)
+], segs=segs) | move(0, 0, z0) | mat(mname, color=col, roughness=0.25, metallic=0.06)
+
+platform = box(28, 12.5, 1.2, at=(0, 0, 0.6)) | mat("ts_plat", color=(0.76, 0.78, 0.80), roughness=0.78)
+body = box(23, 9.8, 6.2, at=(0, 0, 4.2)) | mat("ts_facade", color=(0.95, 0.90, 0.80), roughness=0.68)
+clock_tower = box(3.8, 3.8, 12.5, at=(0, -3.2, 6.25)) | mat("ts_tower", color=(0.92, 0.85, 0.72), roughness=0.65)
+roof = box(25.5, 11.2, 1.8, at=(0, 0, 8.0)) | bevel(top_rim, 0.65, segs=3)
+  | mat("ts_emerald", color=(0.06, 0.58, 0.42), metallic=0.22, roughness=0.42)
+spire = cone(2.5, 0.25, 4.2, segs=4, z0=12.4) | rot(0, 0, 45) | move(0, -3.2, 0) | mat("ts_spire", color=(0.04, 0.46, 0.34), roughness=0.38)

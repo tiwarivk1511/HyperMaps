@@ -17,6 +17,7 @@ import '../models/traffic_signal.dart';
 import '../models/transit_and_ride.dart';
 import '../services/ai_copilot_service.dart';
 import '../services/audio_guidance_service.dart';
+import '../services/live_websocket_service.dart';
 import '../services/osm_overpass_service.dart';
 import '../services/permissions_service.dart';
 import '../services/place_enrichment_service.dart';
@@ -48,14 +49,28 @@ class NavigationProvider extends ChangeNotifier {
   final PermissionsService permissionsService;
   final AudioGuidanceService audioService = AudioGuidanceService();
   final TranslationService translationService = TranslationService();
+  final LiveWebSocketService _wsService;
+  StreamSubscription<LiveWsEvent>? _wsSub;
+  DateTime? _lastWsTelemetryAt;
   final Random _random = Random();
+
+  LiveWsConnectionState get wsConnectionState => _wsService.state;
+  int? get wsLatencyMs => _wsService.latencyMs;
+  int get wsMessageCount => _wsService.messageCount;
+  String get wsEndpointUrl => _wsService.endpointUrl;
+
+  Future<void> reconnectLiveWebSocket() => _wsService.reconnectNow();
 
   // Default to clean Google Maps-style Explore Mode (NOT Drive Mode on startup)
   MapDisplayMode _mapMode = MapDisplayMode.browsing2D;
   MapDisplayMode get mapMode => _mapMode;
 
-  MapTileStyle _mapTileStyle = MapTileStyle.cyberDark;
+  MapTileStyle _mapTileStyle = MapTileStyle.voyagerStreet;
   MapTileStyle get mapTileStyle => _mapTileStyle;
+
+  bool get isLightMapStyle =>
+      _mapTileStyle == MapTileStyle.voyagerStreet ||
+      _mapTileStyle == MapTileStyle.terrainTopo;
 
   MapProviderEngine _mapProviderEngine = MapProviderEngine.googleMaps;
   MapProviderEngine get mapProviderEngine => _mapProviderEngine;
@@ -99,6 +114,12 @@ class NavigationProvider extends ChangeNotifier {
   bool _showTransitOverlay = false;
   bool get showTransitOverlay => _showTransitOverlay || _travelMode == TravelMode.transit;
 
+  bool _isLoadingTransitOverlay = false;
+  bool get isLoadingTransitOverlay => _isLoadingTransitOverlay;
+
+  bool _satelliteReliefIn3D = true;
+  bool get satelliteReliefIn3D => _satelliteReliefIn3D;
+
   bool _showMapLayersSheet = false;
   bool get showMapLayersSheet => _showMapLayersSheet;
 
@@ -123,6 +144,20 @@ class NavigationProvider extends ChangeNotifier {
 
   List<LatLng> _cachedRoutePoints = [];
   List<LatLng> get routePoints => _cachedRoutePoints;
+
+  int _dismissSuggestionsNonce = 0;
+  int get dismissSuggestionsNonce => _dismissSuggestionsNonce;
+
+  /// RFC-7946 GeoJSON FeatureCollection covering all active & alternate corridors.
+  Map<String, dynamic> get routesGeoJsonFeatureCollection =>
+      RoutingAndPlacesService.buildRoutesGeoJsonFeatureCollection(
+        _availableRoutes,
+        activeRouteId: _activeRoute?.id,
+      );
+
+  /// Encoded Polyline6 string for the primary active route corridor.
+  String get encodedActiveRoutePolyline =>
+      RoutingAndPlacesService.encodePolyline(_cachedRoutePoints, precision: 6);
 
   TravelMode _travelMode = TravelMode.drive;
   TravelMode get travelMode => _travelMode;
@@ -181,16 +216,24 @@ class NavigationProvider extends ChangeNotifier {
 
   Timer? _searchDebounce;
   Timer? _viewportDebounce;
+  Timer? _signalDebounce;
+  Timer? _buildings3DDebounce;
   Timer? _categorySearchDebounce;
   Completer<void>? _pendingCategoryCompleter;
   DateTime? _lastCategoryTapAt;
   int _viewportRefreshEpoch = 0;
+  int _signalRefreshEpoch = 0;
+  int _buildings3DEpoch = 0;
+  int _searchRequestEpoch = 0;
   int _categoryRequestEpoch = 0;
+  final List<PlaceSuggestion> _recentSearches = [];
+  List<PlaceSuggestion> get recentSearches => List.unmodifiable(_recentSearches);
   int _ignoreAutoCameraRevision = -1;
   LatLng? _lastOsmFetchCenter;
   double? _lastSignalFetchZoom;
-  SpatialBounds? _lastSignalFetchBounds;
+  SpatialBounds? _lastSignalCoveredBounds;
   SpatialBounds? _last3DBuildingsBounds;
+  SpatialBounds? _lastTransitBounds;
   LatLng? _lastCategorySearchCenter;
   LatLng? get lastCategorySearchCenter => _lastCategorySearchCenter;
   double? _lastCategorySearchZoom;
@@ -219,6 +262,40 @@ class NavigationProvider extends ChangeNotifier {
   List<PoiMarker> _viewportTransitStations = const [];
   List<PoiMarker> get viewportTransitStations =>
       showTransitOverlay ? _viewportTransitStations : const [];
+
+  void _mergeTransitSnapshot(OsmViewportTransitSnapshot snapshot) {
+    final mergedLines = <String, TransitNetworkLine>{
+      for (final l in _viewportTransitLines) l.id: l,
+    };
+    for (final l in snapshot.lines) {
+      mergedLines[l.id] = l;
+    }
+    final allLines = mergedLines.values.toList();
+    // Keep mainline rail first if trimmed so Metro/LightRail tracks (added/prioritized) stay on top
+    if (allLines.length > 480) {
+      final metroFirst = [
+        ...allLines.where((l) => l.type == TransitLineType.metro || l.type == TransitLineType.lightRail),
+        ...allLines.where((l) => l.type != TransitLineType.metro && l.type != TransitLineType.lightRail),
+      ];
+      _viewportTransitLines = metroFirst.take(480).toList();
+    } else {
+      _viewportTransitLines = allLines;
+    }
+
+    final mergedStations = <String, PoiMarker>{
+      for (final s in _viewportTransitStations) s.id: s,
+    };
+    for (final s in snapshot.stations) {
+      mergedStations[s.id] = s;
+    }
+    final allStations = mergedStations.values.toList();
+    allStations.sort((a, b) {
+      final da = SimulationService.calculateDistanceMeters(_mapCenter, a.location);
+      final db = SimulationService.calculateDistanceMeters(_mapCenter, b.location);
+      return da.compareTo(db);
+    });
+    _viewportTransitStations = allStations.take(320).toList();
+  }
 
   List<PoiMarker> _nearbyExplorePois = [];
   final List<RoadIncident> _exploreIncidents = [];
@@ -397,11 +474,25 @@ class NavigationProvider extends ChangeNotifier {
 
   Timer? _simTimer;
 
-  // Live Signals (ALL city + route signals + upcoming route/nearest signals)
-  List<TrafficSignalNode> get activeSignals => _signalService.activeSignals;
+  bool _isSignalWithinBounds(TrafficSignalNode signal, SpatialBounds bounds) {
+    final lat = signal.location.latitude;
+    final lng = signal.location.longitude;
+    return lat >= bounds.swLat &&
+        lat <= bounds.neLat &&
+        lng >= bounds.swLng &&
+        lng <= bounds.neLng;
+  }
+
+  // Live Signals strictly filtered to the currently visible map viewport bounds
+  List<TrafficSignalNode> get activeSignals {
+    final all = _signalService.activeSignals;
+    final bounds = _mapViewportBounds;
+    if (bounds == null) return all;
+    return all.where((s) => _isSignalWithinBounds(s, bounds)).toList();
+  }
 
   List<TrafficSignalNode> get visibleSignals =>
-      _showSignalsOverlay ? _signalService.activeSignals : const [];
+      _showSignalsOverlay ? activeSignals : const [];
 
   List<TrafficSignalNode> get routeSignals {
     if (_activeRoute == null) return const [];
@@ -413,22 +504,50 @@ class NavigationProvider extends ChangeNotifier {
   bool isRouteSignal(String signalId) =>
       _activeRoute != null && _routeSignalIds.contains(signalId);
 
-  /// RFC-7946 GeoJSON FeatureCollection for traffic signals + road polydata + junction stop-zones.
-  Map<String, dynamic> get signalsGeoJsonFeatureCollection =>
-      OsmOverpassService.buildSignalsGeoJsonFeatureCollection(
-        signals: visibleSignals,
-        roadPolylines: viewportSignalRoads,
-      );
-
-  /// Parsed GeoJSON & Polydata signal bundle for map rendering.
+  int _signalDataVersion = 0;
+  int _cachedGeoJsonVersion = -1;
+  Map<String, dynamic>? _cachedSignalsGeoJson;
+  int _cachedPolydataVersion = -1;
   ({
     List<TrafficSignalNode> signals,
     List<List<LatLng>> roadPolylines,
     List<List<LatLng>> junctionPolygons,
-  }) get signalGeoJsonPolydata =>
-      TrafficSignalNode.parseFromGeoJsonFeatureCollection(
-        signalsGeoJsonFeatureCollection,
-      );
+  })? _cachedSignalPolydata;
+
+  void _invalidateSignalCache() {
+    _signalDataVersion++;
+  }
+
+  /// RFC-7946 GeoJSON FeatureCollection for traffic signals + road polydata + junction stop-zones.
+  Map<String, dynamic> get signalsGeoJsonFeatureCollection {
+    if (_cachedSignalsGeoJson != null && _cachedGeoJsonVersion == _signalDataVersion) {
+      return _cachedSignalsGeoJson!;
+    }
+    final built = OsmOverpassService.buildSignalsGeoJsonFeatureCollection(
+      signals: visibleSignals,
+      roadPolylines: viewportSignalRoads,
+    );
+    _cachedSignalsGeoJson = built;
+    _cachedGeoJsonVersion = _signalDataVersion;
+    return built;
+  }
+
+  /// Parsed GeoJSON & Polydata signal bundle for map rendering (memoized per revision).
+  ({
+    List<TrafficSignalNode> signals,
+    List<List<LatLng>> roadPolylines,
+    List<List<LatLng>> junctionPolygons,
+  }) get signalGeoJsonPolydata {
+    if (_cachedSignalPolydata != null && _cachedPolydataVersion == _signalDataVersion) {
+      return _cachedSignalPolydata!;
+    }
+    final parsed = TrafficSignalNode.parseFromGeoJsonFeatureCollection(
+      signalsGeoJsonFeatureCollection,
+    );
+    _cachedSignalPolydata = parsed;
+    _cachedPolydataVersion = _signalDataVersion;
+    return parsed;
+  }
 
   /// Loads traffic signals and road polydata directly from an RFC-7946 GeoJSON FeatureCollection.
   void loadSignalsFromGeoJson(Map<String, dynamic> geoJson) {
@@ -442,6 +561,7 @@ class NavigationProvider extends ChangeNotifier {
     _citySignals = _citySignalsById.values.toList();
     _syncCombinedSignalsToService();
     _updateSignalAndTelemetry();
+    _invalidateSignalCache();
     notifyListeners();
   }
 
@@ -450,7 +570,7 @@ class NavigationProvider extends ChangeNotifier {
       for (final sig in snapshot.signals) {
         _citySignalsById[sig.id] = sig;
       }
-      // Keep the nearest 1500 signals to the active map center across district & swipes
+      // Keep the nearest 1500 signals to the active map center for instant scroll cache hits
       if (_citySignalsById.length > 1500) {
         final sorted = _citySignalsById.values.toList()
           ..sort((a, b) {
@@ -469,6 +589,7 @@ class NavigationProvider extends ChangeNotifier {
     }
     _syncCombinedSignalsToService();
     _updateSignalAndTelemetry();
+    _invalidateSignalCache();
   }
 
   void _syncCombinedSignalsToService() {
@@ -485,8 +606,10 @@ class NavigationProvider extends ChangeNotifier {
     }
     _signalService.mergeSignalsPreservingLiveState(combined, () {
       _updateSignalAndTelemetry();
+      _invalidateSignalCache();
       notifyListeners();
     });
+    _invalidateSignalCache();
   }
 
   List<TrafficSignalNode> _upcomingSignals = [];
@@ -794,9 +917,13 @@ class NavigationProvider extends ChangeNotifier {
   double _requestedZoom = 15.2;
   double get requestedZoom => _requestedZoom;
 
-  NavigationProvider({PermissionsService? permissionsService})
-      : permissionsService = permissionsService ?? PermissionsService() {
+  NavigationProvider({
+    PermissionsService? permissionsService,
+    LiveWebSocketService? webSocketService,
+  })  : permissionsService = permissionsService ?? PermissionsService(),
+        _wsService = webSocketService ?? LiveWebSocketService() {
     translationService.setListener(() => notifyListeners());
+    _wsSub = _wsService.events.listen(_handleLiveWsEvent);
     audioService.attach(
       translationService: translationService,
       onAnnouncement: () => notifyListeners(),
@@ -833,6 +960,7 @@ class NavigationProvider extends ChangeNotifier {
     if (!permissionsService.isTestEnvironment) {
       _bootstrapPermissionsAndLocation();
       _startContinuousLiveSync();
+      unawaited(_wsService.connect());
     }
   }
 
@@ -1216,19 +1344,9 @@ class NavigationProvider extends ChangeNotifier {
       _routeSignalIds = mergedSignals.map((s) => s.id).toSet();
       _syncCombinedSignalsToService();
       _updateSignalAndTelemetry();
+      _invalidateSignalCache();
       notifyListeners();
     }
-  }
-
-  bool _hasLoadedViewportDataForCurrentLayers(double zoom) {
-    final hasSignals = !_showSignalsOverlay || _citySignals.isNotEmpty;
-    final hasTraffic = !_showTrafficOverlay || _activeRoute != null || _viewportTrafficFlows.isNotEmpty;
-    final hasSafety = (!_showCamerasOverlay && !_showSpeedLimitsOverlay && !_showIncidentsOverlay) ||
-        _viewportSpeedLimits.isNotEmpty ||
-        _viewportCameras.isNotEmpty ||
-        _exploreIncidents.isNotEmpty;
-    final hasBuildings = !_show3DBuildings || zoom < 13.5 || _buildings3D.isNotEmpty;
-    return hasSignals && hasTraffic && hasSafety && hasBuildings;
   }
 
   @visibleForTesting
@@ -1275,10 +1393,86 @@ class NavigationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  SpatialBounds _computePaddedSignalBounds(
+    LatLng center,
+    double zoom,
+    SpatialBounds? viewport,
+  ) {
+    final effectiveRadius = OsmOverpassService.signalFetchRadiusForZoom(zoom);
+    if (viewport == null) {
+      return (
+        swLat: center.latitude - effectiveRadius,
+        swLng: center.longitude - effectiveRadius,
+        neLat: center.latitude + effectiveRadius,
+        neLng: center.longitude + effectiveRadius,
+      );
+    }
+    final rawLatSpan = (viewport.neLat - viewport.swLat).abs();
+    final rawLonSpan = (viewport.neLng - viewport.swLng).abs();
+    final halfLat = min(0.30, max(effectiveRadius, rawLatSpan * 0.80));
+    final halfLon = min(0.34, max(effectiveRadius, rawLonSpan * 0.80));
+    return (
+      swLat: center.latitude - halfLat,
+      swLng: center.longitude - halfLon,
+      neLat: center.latitude + halfLat,
+      neLng: center.longitude + halfLon,
+    );
+  }
+
+  bool _isViewportCoveredBySignalPrefetch(SpatialBounds bounds) {
+    final covered = _lastSignalCoveredBounds;
+    if (covered == null) return false;
+    return bounds.swLat >= covered.swLat &&
+        bounds.neLat <= covered.neLat &&
+        bounds.swLng >= covered.swLng &&
+        bounds.neLng <= covered.neLng;
+  }
+
+  Future<void> _refreshSignalsForViewport(
+    LatLng center,
+    double zoom, {
+    bool forceRefresh = false,
+  }) async {
+    if (_isDisposed || !_showSignalsOverlay) return;
+
+    final int sigEpoch = ++_signalRefreshEpoch;
+    final viewBounds = _mapViewportBounds;
+    final coveredEnvelope = _computePaddedSignalBounds(center, zoom, viewBounds);
+    _lastSignalFetchZoom = zoom;
+
+    final snapshot = await OsmOverpassService.fetchViewportSignalsWithRoads(
+      center,
+      zoom: zoom,
+      bounds: viewBounds,
+      forceRefresh: forceRefresh,
+      isCancelled: () => _isDisposed || sigEpoch != _signalRefreshEpoch,
+    );
+    if (_isDisposed ||
+        sigEpoch != _signalRefreshEpoch ||
+        !snapshot.fetchSucceeded) {
+      return;
+    }
+
+    _lastSignalCoveredBounds = coveredEnvelope;
+    final beforeVisibleIds = activeSignals.map((s) => s.id).toSet();
+    final beforeNextId = nextTrafficSignal?.id;
+    _mergeCitySignalsSnapshot(snapshot);
+    final afterVisibleIds = activeSignals.map((s) => s.id).toSet();
+    final changed = beforeVisibleIds.length != afterVisibleIds.length ||
+        !beforeVisibleIds.containsAll(afterVisibleIds) ||
+        beforeNextId != nextTrafficSignal?.id ||
+        snapshot.roadPolylines.isNotEmpty;
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
   Future<void> _refreshViewportOsmData(
     LatLng center,
     double zoom, {
     bool forceRefresh = false,
+    bool includeSignals = true,
+    bool includeBuildings = true,
   }) async {
     if (_isDisposed) return;
 
@@ -1286,36 +1480,13 @@ class NavigationProvider extends ChangeNotifier {
     _lastOsmFetchCenter = center;
     final futures = <Future<void>>[];
 
-    if (_showSignalsOverlay) {
-      _lastSignalFetchZoom = zoom;
-      _lastSignalFetchBounds = _mapViewportBounds;
+    if (includeSignals && _showSignalsOverlay) {
       futures.add(
-        OsmOverpassService.fetchViewportSignalsWithRoads(
+        _refreshSignalsForViewport(
           center,
-          zoom: zoom,
-          bounds: _mapViewportBounds,
+          zoom,
           forceRefresh: forceRefresh,
-        ).then((snapshot) {
-          if (_isDisposed ||
-              epoch != _viewportRefreshEpoch ||
-              !snapshot.fetchSucceeded) {
-            return;
-          }
-          _mergeCitySignalsSnapshot(snapshot);
-          notifyListeners();
-        }),
-      );
-      futures.add(
-        OsmOverpassService.fetchDistrictAndNearbySignals(
-          center,
-          forceRefresh: forceRefresh,
-        ).then((districtSnapshot) {
-          if (_isDisposed || !districtSnapshot.fetchSucceeded) {
-            return;
-          }
-          _mergeCitySignalsSnapshot(districtSnapshot);
-          notifyListeners();
-        }),
+        ),
       );
     }
 
@@ -1364,46 +1535,54 @@ class NavigationProvider extends ChangeNotifier {
       );
     }
 
-    if (_show3DBuildings && zoom >= 13.5) {
-      _last3DBuildingsBounds = _mapViewportBounds;
+    if (includeBuildings && _show3DBuildings && zoom >= 13.5) {
       futures.add(
-        OsmOverpassService.fetch3DBuildingsSnapshot(
+        _refresh3DBuildingsForViewport(
           center,
-          zoom: zoom,
-          bounds: _mapViewportBounds,
+          zoom,
           forceRefresh: forceRefresh,
-        ).then((snapshot) {
-          if (_isDisposed ||
-              epoch != _viewportRefreshEpoch ||
-              !snapshot.fetchSucceeded) {
-            return;
-          }
-          _merge3DBuildingsSnapshot(snapshot.buildings);
-          notifyListeners();
-        }),
+        ),
       );
     }
 
     if (showTransitOverlay) {
+      _lastTransitBounds = _mapViewportBounds;
+      _isLoadingTransitOverlay = true;
       futures.add(
         OsmOverpassService.fetchViewportTransitNetwork(
           center,
           bounds: _mapViewportBounds,
           forceRefresh: forceRefresh,
         ).then((snapshot) {
-          if (_isDisposed ||
-              epoch != _viewportRefreshEpoch ||
-              !snapshot.fetchSucceeded) {
+          if (_isDisposed || epoch != _viewportRefreshEpoch) {
             return;
           }
-          _viewportTransitLines = snapshot.lines;
-          _viewportTransitStations = snapshot.stations;
+          _isLoadingTransitOverlay = false;
+          if (!snapshot.fetchSucceeded) {
+            notifyListeners();
+            return;
+          }
+          _mergeTransitSnapshot(snapshot);
           notifyListeners();
+        }).catchError((_) {
+          if (!_isDisposed && epoch == _viewportRefreshEpoch) {
+            _isLoadingTransitOverlay = false;
+            notifyListeners();
+          }
         }),
       );
     }
 
     await Future.wait(futures);
+    if (_wsService.state == LiveWsConnectionState.connected) {
+      _wsService.subscribeViewport(
+        lat: center.latitude,
+        lng: center.longitude,
+        zoom: zoom,
+        bounds: _mapViewportBounds,
+        signalIds: activeSignals.take(40).map((s) => s.id).toList(),
+      );
+    }
   }
 
   void onMapCameraChanged(
@@ -1412,6 +1591,11 @@ class NavigationProvider extends ChangeNotifier {
     SpatialBounds? bounds,
     bool hasGesture = true,
   }) {
+    final prevSignalIds = _showSignalsOverlay
+        ? activeSignals.map((s) => s.id).toSet()
+        : const <String>{};
+    final prevNextId = nextTrafficSignal?.id;
+
     _mapCenter = center;
     _currentZoom = zoom;
     if (bounds != null) {
@@ -1445,41 +1629,102 @@ class NavigationProvider extends ChangeNotifier {
     final movedMeters = _lastOsmFetchCenter == null
         ? double.infinity
         : SimulationService.calculateDistanceMeters(_lastOsmFetchCenter!, center);
-    if (_activeRoute == null && _showSignalsOverlay && _signalService.activeSignals.isNotEmpty) {
-      final prevNextId = nextTrafficSignal?.id;
+    if (_showSignalsOverlay) {
       _updateSignalAndTelemetry();
-      if (nextTrafficSignal?.id != prevNextId) {
+      final nextSignalIds = activeSignals.map((s) => s.id).toSet();
+      final viewportSignalsChanged =
+          prevSignalIds.length != nextSignalIds.length ||
+          !prevSignalIds.containsAll(nextSignalIds) ||
+          nextTrafficSignal?.id != prevNextId;
+      if (viewportSignalsChanged) {
+        _invalidateSignalCache();
         notifyListeners();
       }
+
+      // Fast silent background pre-fetch for signals (120ms debounce) on Zoom In, Zoom Out,
+      // or panning beyond the pre-buffered 1.6x envelope
+      final zoomedForSignals = _lastSignalFetchZoom == null ||
+          (zoom - _lastSignalFetchZoom!).abs() >= 0.55;
+      final movedBeyondSignalBuffer = bounds != null
+          ? !_isViewportCoveredBySignalPrefetch(bounds)
+          : movedMeters >= 280;
+      if (zoomedForSignals || movedBeyondSignalBuffer) {
+        _signalDebounce?.cancel();
+        _signalDebounce = Timer(const Duration(milliseconds: 120), () {
+          _refreshSignalsForViewport(center, zoom);
+        });
+      }
     }
-    final zoomedOutForCitySignals = _showSignalsOverlay &&
-        _lastSignalFetchZoom != null &&
-        zoom < _lastSignalFetchZoom! - 0.7;
-    final swipedBeyondLastBounds = (_showSignalsOverlay || (_show3DBuildings && zoom >= 13.5)) &&
+    final swipedBeyondLast3DBounds = _show3DBuildings &&
+        zoom >= 13.5 &&
         bounds != null &&
-        ((_lastSignalFetchBounds != null &&
-                (bounds.swLat < _lastSignalFetchBounds!.swLat ||
-                    bounds.swLng < _lastSignalFetchBounds!.swLng ||
-                    bounds.neLat > _lastSignalFetchBounds!.neLat ||
-                    bounds.neLng > _lastSignalFetchBounds!.neLng)) ||
-            (_show3DBuildings &&
-                zoom >= 13.5 &&
-                _last3DBuildingsBounds != null &&
-                (bounds.swLat < _last3DBuildingsBounds!.swLat ||
-                    bounds.swLng < _last3DBuildingsBounds!.swLng ||
-                    bounds.neLat > _last3DBuildingsBounds!.neLat ||
-                    bounds.neLng > _last3DBuildingsBounds!.neLng)));
+        (_last3DBuildingsBounds == null ||
+            bounds.swLat < _last3DBuildingsBounds!.swLat ||
+            bounds.swLng < _last3DBuildingsBounds!.swLng ||
+            bounds.neLat > _last3DBuildingsBounds!.neLat ||
+            bounds.neLng > _last3DBuildingsBounds!.neLng);
+    if (swipedBeyondLast3DBounds) {
+      _buildings3DDebounce?.cancel();
+      _buildings3DDebounce = Timer(const Duration(milliseconds: 85), () {
+        unawaited(_refresh3DBuildingsForViewport(center, zoom));
+      });
+    }
+    final swipedBeyondLastTransitBounds = showTransitOverlay &&
+        bounds != null &&
+        (_lastTransitBounds == null ||
+            bounds.swLat < _lastTransitBounds!.swLat ||
+            bounds.swLng < _lastTransitBounds!.swLng ||
+            bounds.neLat > _lastTransitBounds!.neLat ||
+            bounds.neLng > _lastTransitBounds!.neLng);
+    final hasNonSignalLoaded =
+        (!_showTrafficOverlay || _activeRoute != null || _viewportTrafficFlows.isNotEmpty) &&
+        (!showTransitOverlay || _viewportTransitLines.isNotEmpty || _viewportTransitStations.isNotEmpty) &&
+        (!_show3DBuildings || zoom < 13.5 || _buildings3D.isNotEmpty);
     if (movedMeters < 110 &&
-        !zoomedOutForCitySignals &&
-        !swipedBeyondLastBounds &&
-        _hasLoadedViewportDataForCurrentLayers(zoom)) {
+        !swipedBeyondLast3DBounds &&
+        !swipedBeyondLastTransitBounds &&
+        hasNonSignalLoaded) {
       return;
     }
 
     _viewportDebounce?.cancel();
     _viewportDebounce = Timer(const Duration(milliseconds: 350), () {
-      _refreshViewportOsmData(center, zoom);
+      _refreshViewportOsmData(
+        center,
+        zoom,
+        includeSignals: false,
+        includeBuildings: !swipedBeyondLast3DBounds,
+      );
     });
+  }
+
+  Future<void> _refresh3DBuildingsForViewport(
+    LatLng center,
+    double zoom, {
+    bool forceRefresh = false,
+  }) async {
+    if (_isDisposed || !_show3DBuildings || zoom < 13.5) return;
+    final bEpoch = ++_buildings3DEpoch;
+    final coveredBounds = _mapViewportBounds;
+    final snapshot = await OsmOverpassService.fetch3DBuildingsSnapshot(
+      center,
+      zoom: zoom,
+      bounds: coveredBounds,
+      forceRefresh: forceRefresh,
+      onPartialLoaded: (partial) {
+        if (_isDisposed || bEpoch != _buildings3DEpoch || partial.isEmpty) return;
+        _merge3DBuildingsSnapshot(partial);
+        notifyListeners();
+      },
+    );
+    if (_isDisposed || bEpoch != _buildings3DEpoch || !snapshot.fetchSucceeded) {
+      return;
+    }
+    if (coveredBounds != null) {
+      _last3DBuildingsBounds = coveredBounds;
+    }
+    _merge3DBuildingsSnapshot(snapshot.buildings);
+    notifyListeners();
   }
 
   void _merge3DBuildingsSnapshot(List<Building3DFootprint> incoming) {
@@ -1487,7 +1732,7 @@ class NavigationProvider extends ChangeNotifier {
     for (final b in incoming) {
       _buildings3DById[b.id] = b;
     }
-    if (_buildings3DById.length > 2500) {
+    if (_buildings3DById.length > 9000) {
       final sorted = _buildings3DById.values.toList()
         ..sort((a, b) {
           final pa = a.polygon.first;
@@ -1498,7 +1743,7 @@ class NavigationProvider extends ChangeNotifier {
         });
       _buildings3DById
         ..clear()
-        ..addEntries(sorted.take(2500).map((b) => MapEntry(b.id, b)));
+        ..addEntries(sorted.take(9000).map((b) => MapEntry(b.id, b)));
     }
     _buildings3D = _buildings3DById.values.toList();
   }
@@ -1686,10 +1931,18 @@ class NavigationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  void toggleSatelliteReliefIn3D() {
+    _satelliteReliefIn3D = !_satelliteReliefIn3D;
+    notifyListeners();
+  }
+
   void toggleTransitOverlay() {
     _showTransitOverlay = !_showTransitOverlay;
     if (_showTransitOverlay) {
-      _refreshViewportOsmData(_mapCenter, _currentZoom);
+      _isLoadingTransitOverlay = true;
+      _refreshViewportOsmData(_mapCenter, _currentZoom, forceRefresh: true);
+    } else {
+      _isLoadingTransitOverlay = false;
     }
     notifyListeners();
   }
@@ -1699,10 +1952,16 @@ class NavigationProvider extends ChangeNotifier {
     _travelMode = TravelMode.transit;
     _isDirectionsMode = true;
     _isSearchPanelExpanded = true;
-    if (_activeRoute != null) {
-      planCustomRoute();
+    _showMapLayersSheet = false;
+    _showAllSignalsBoard = false;
+    _showHazardsBoard = false;
+    _showDirectionsStepsSheet = false;
+    _isLoadingTransitOverlay = true;
+    _dismissSuggestionsNonce++;
+    _refreshViewportOsmData(_mapCenter, _currentZoom);
+    if (!_isRoutingBusy) {
+      unawaited(planCustomRoute());
     } else {
-      _refreshViewportOsmData(_mapCenter, _currentZoom);
       notifyListeners();
     }
   }
@@ -1718,9 +1977,10 @@ class NavigationProvider extends ChangeNotifier {
   void toggleSignalsOverlay() {
     _showSignalsOverlay = !_showSignalsOverlay;
     if (_showSignalsOverlay) {
-      _refreshViewportOsmData(_mapCenter, _currentZoom);
+      _refreshSignalsForViewport(_mapCenter, _currentZoom);
     }
     _updateSignalAndTelemetry();
+    _invalidateSignalCache();
     notifyListeners();
   }
 
@@ -1803,6 +2063,7 @@ class NavigationProvider extends ChangeNotifier {
 
   void setTravelMode(TravelMode mode) {
     _travelMode = mode;
+    _dismissSuggestionsNonce++;
     if (mode == TravelMode.transit) {
       _showTransitOverlay = true;
       _refreshViewportOsmData(_mapCenter, _currentZoom);
@@ -1840,6 +2101,11 @@ class NavigationProvider extends ChangeNotifier {
   void selectSearchedPlace(PlaceSuggestion place) {
     _searchedPlacePin = place;
     _destinationPlace = place;
+    _recentSearches.removeWhere((p) => p.id == place.id || p.title == place.title);
+    _recentSearches.insert(0, place);
+    if (_recentSearches.length > 5) {
+      _recentSearches.removeLast();
+    }
     _cameraTarget = place.location;
     _mapCenter = place.location;
     _requestedZoom = 16.0;
@@ -2087,6 +2353,10 @@ class NavigationProvider extends ChangeNotifier {
           _selectedTransitRoute = options.isNotEmpty ? options.first : null;
           _isLoadingTransit = false;
           notifyListeners();
+        }).catchError((_) {
+          if (_isDisposed) return;
+          _isLoadingTransit = false;
+          notifyListeners();
         }),
       );
     } else {
@@ -2194,14 +2464,26 @@ class NavigationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  List<PlaceSuggestion> _defaultEmptySearchSuggestions() {
+    final seen = <String>{};
+    final combined = <PlaceSuggestion>[];
+    for (final p in [..._recentSearches, ...RoutingAndPlacesService.builtInGlobalPlaces]) {
+      final key = p.title.toLowerCase().trim();
+      if (seen.add(key)) {
+        combined.add(p.withDistanceFrom(_mapCenter));
+      }
+      if (combined.length >= 6) break;
+    }
+    return combined;
+  }
+
   void setSearchQuery(String query) {
     _searchQuery = query;
     _searchDebounce?.cancel();
-    if (query.trim().isEmpty) {
-      _placeSuggestions = RoutingAndPlacesService.builtInGlobalPlaces
-          .take(6)
-          .map((p) => p.withDistanceFrom(_mapCenter))
-          .toList();
+    final epoch = ++_searchRequestEpoch;
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      _placeSuggestions = _defaultEmptySearchSuggestions();
       _isSearchingPlaces = false;
       notifyListeners();
       return;
@@ -2209,12 +2491,12 @@ class NavigationProvider extends ChangeNotifier {
 
     _isSearchingPlaces = true;
     notifyListeners();
-    _searchDebounce = Timer(const Duration(milliseconds: 280), () async {
+    _searchDebounce = Timer(const Duration(milliseconds: 200), () async {
       final results = await RoutingAndPlacesService.searchPlaces(
-        query,
+        trimmed,
         proximityCenter: _mapCenter,
       );
-      if (_isDisposed || _searchQuery != query) return;
+      if (_isDisposed || epoch != _searchRequestEpoch) return;
       _placeSuggestions = results;
       _isSearchingPlaces = false;
       notifyListeners();
@@ -2226,6 +2508,7 @@ class NavigationProvider extends ChangeNotifier {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return null;
     _searchDebounce?.cancel();
+    final epoch = ++_searchRequestEpoch;
     _searchQuery = query;
     _isSearchingPlaces = true;
     notifyListeners();
@@ -2234,7 +2517,7 @@ class NavigationProvider extends ChangeNotifier {
       trimmed,
       proximityCenter: _mapCenter,
     );
-    if (_isDisposed) return null;
+    if (_isDisposed || epoch != _searchRequestEpoch) return null;
     _placeSuggestions = results;
     _isSearchingPlaces = false;
     notifyListeners();
@@ -2403,6 +2686,14 @@ class NavigationProvider extends ChangeNotifier {
     if (_activeRoute != null) {
       _updateSignalAndTelemetry();
     }
+    _wsService.sendHazardReport(
+      id: newIncident.id,
+      kind: type.name,
+      lat: snappedLoc.latitude,
+      lng: snappedLoc.longitude,
+      title: type.label,
+      description: newIncident.description,
+    );
     audioService.announce(
       "Reported: ${type.label}. Thanks for helping drivers.",
       severity: VoiceAlertSeverity.warning,
@@ -2704,7 +2995,8 @@ class NavigationProvider extends ChangeNotifier {
 
   void _updateSignalAndTelemetry() {
     if (_activeRoute == null) {
-      if (!_showSignalsOverlay || _signalService.activeSignals.isEmpty) {
+      final inViewSignals = activeSignals;
+      if (!_showSignalsOverlay || inViewSignals.isEmpty) {
         _upcomingSignals = [];
         _distanceToNextSignalMeters = 0;
         return;
@@ -2712,7 +3004,7 @@ class NavigationProvider extends ChangeNotifier {
       final anchor = (_isLiveGpsTracking || _hasLiveGpsFix)
           ? _vehiclePosition
           : _mapCenter;
-      final sorted = List<TrafficSignalNode>.from(_signalService.activeSignals)
+      final sorted = List<TrafficSignalNode>.from(inViewSignals)
         ..sort((a, b) {
           final da = SimulationService.calculateDistanceMeters(anchor, a.location);
           final db = SimulationService.calculateDistanceMeters(anchor, b.location);
@@ -2730,6 +3022,9 @@ class NavigationProvider extends ChangeNotifier {
       return;
     }
     final progress = routeProgress;
+    if (isInDriveMode) {
+      _sendWsTelemetryIfDue();
+    }
 
     _analyzeLiveTrafficAtProgress(progress);
 
@@ -3162,14 +3457,22 @@ class NavigationProvider extends ChangeNotifier {
 
     if (cat == PoiCategory.transitHub) {
       _showTransitOverlay = true;
+      _isLoadingTransitOverlay = true;
+      _lastTransitBounds = _mapViewportBounds;
       unawaited(
         OsmOverpassService.fetchViewportTransitNetwork(
           _mapCenter,
           bounds: _mapViewportBounds,
         ).then((snap) {
-          if (!_isDisposed && snap.fetchSucceeded) {
-            _viewportTransitLines = snap.lines;
-            _viewportTransitStations = snap.stations;
+          if (_isDisposed) return;
+          _isLoadingTransitOverlay = false;
+          if (snap.fetchSucceeded) {
+            _mergeTransitSnapshot(snap);
+          }
+          notifyListeners();
+        }).catchError((_) {
+          if (!_isDisposed) {
+            _isLoadingTransitOverlay = false;
             notifyListeners();
           }
         }),
@@ -3344,11 +3647,133 @@ class NavigationProvider extends ChangeNotifier {
     }
   }
 
+  void _handleLiveWsEvent(LiveWsEvent event) {
+    if (_isDisposed) return;
+    switch (event.type) {
+      case LiveWsEventType.connectionChanged:
+      case LiveWsEventType.pong:
+        if (event.type == LiveWsEventType.connectionChanged &&
+            _wsService.state == LiveWsConnectionState.connected) {
+          _wsService.subscribeViewport(
+            lat: _mapCenter.latitude,
+            lng: _mapCenter.longitude,
+            zoom: _currentZoom,
+            bounds: _mapViewportBounds,
+            signalIds: activeSignals.take(40).map((s) => s.id).toList(),
+          );
+        }
+        notifyListeners();
+        break;
+      case LiveWsEventType.viewportSubscribed:
+      case LiveWsEventType.signalSync:
+        final hazardsRaw = event.payload['hazards'];
+        if (hazardsRaw is List) {
+          for (final raw in hazardsRaw) {
+            if (raw is Map<String, dynamic>) {
+              _ingestIncomingWsHazard(raw);
+            }
+          }
+        }
+        final signalsRaw = event.payload['signals'];
+        if (signalsRaw is List && signalsRaw.isNotEmpty) {
+          bool updated = false;
+          for (final raw in signalsRaw) {
+            if (raw is! Map<String, dynamic>) continue;
+            final sid = raw['id']?.toString();
+            final serverEpoch = (raw['server_epoch'] as num?)?.toInt() ?? event.serverEpochSec;
+            if (sid != null && _citySignalsById.containsKey(sid)) {
+              _citySignalsById[sid] = OsmOverpassService.resyncSignalToEpoch(
+                _citySignalsById[sid]!,
+                serverEpoch,
+              );
+              updated = true;
+            }
+          }
+          if (updated) {
+            _citySignals = _citySignalsById.values.toList();
+            _syncCombinedSignalsToService();
+            _updateSignalAndTelemetry();
+            _invalidateSignalCache();
+          }
+        }
+        _lastLiveSyncAt = DateTime.now();
+        notifyListeners();
+        break;
+      case LiveWsEventType.hazardBroadcast:
+        final rawHazard = event.payload['hazard'];
+        if (rawHazard is Map<String, dynamic> && _ingestIncomingWsHazard(rawHazard)) {
+          _lastLiveSyncAt = DateTime.now();
+          if (_activeRoute != null) {
+            _updateSignalAndTelemetry();
+          }
+          notifyListeners();
+        }
+        break;
+      case LiveWsEventType.trafficDelta:
+      case LiveWsEventType.transitUpdate:
+        _lastLiveSyncAt = DateTime.now();
+        notifyListeners();
+        break;
+    }
+  }
+
+  bool _ingestIncomingWsHazard(Map<String, dynamic> raw) {
+    final id = (raw['id'] ?? '').toString().trim();
+    final lat = (raw['lat'] as num?)?.toDouble();
+    final lng = (raw['lng'] as num?)?.toDouble();
+    if (id.isEmpty || lat == null || lng == null) return false;
+    final alreadyExists = _exploreIncidents.any((e) => e.id == id) ||
+        (_activeRoute?.incidents.any((e) => e.id == id) ?? false);
+    if (alreadyExists) return false;
+
+    final kindName = (raw['kind'] ?? '').toString().toLowerCase();
+    final IncidentType incType = IncidentType.values.firstWhere(
+      (t) => t.name.toLowerCase() == kindName || kindName.contains(t.name.toLowerCase()),
+      orElse: () => IncidentType.roadClosure,
+    );
+    final inc = RoadIncident(
+      id: id,
+      type: incType,
+      location: LatLng(lat, lng),
+      description: (raw['description'] ?? raw['title'] ?? incType.label).toString(),
+      reportedAt: DateTime.now(),
+      confirmations: 1,
+      routeProgress: 0.0,
+    );
+    if (_activeRoute != null) {
+      _activeRoute = _activeRoute!.copyWith(
+        incidents: [..._activeRoute!.incidents, inc],
+      );
+    } else {
+      _exploreIncidents.add(inc);
+    }
+    return true;
+  }
+
+  void _sendWsTelemetryIfDue() {
+    if (_wsService.state != LiveWsConnectionState.connected) return;
+    final now = DateTime.now();
+    if (_lastWsTelemetryAt != null &&
+        now.difference(_lastWsTelemetryAt!).inMilliseconds < 1800) {
+      return;
+    }
+    _lastWsTelemetryAt = now;
+    _wsService.sendTelemetry(
+      lat: _vehiclePosition.latitude,
+      lng: _vehiclePosition.longitude,
+      speedKmH: _vehicleSpeedKmH.toDouble(),
+      heading: _vehicleHeading,
+      routeId: _activeRoute?.id,
+    );
+  }
+
   @override
   void dispose() {
     _isDisposed = true;
     _searchDebounce?.cancel();
     _viewportDebounce?.cancel();
+    _signalDebounce?.cancel();
+    _buildings3DDebounce?.cancel();
     _categorySearchDebounce?.cancel();
     if (_pendingCategoryCompleter != null &&
         !_pendingCategoryCompleter!.isCompleted) {
@@ -3358,6 +3783,8 @@ class NavigationProvider extends ChangeNotifier {
     _simTimer?.cancel();
     _speedZeroDecayTimer?.cancel();
     _gpsStreamSub?.cancel();
+    unawaited(_wsSub?.cancel());
+    unawaited(_wsService.dispose());
     audioService.detach();
     _signalService.dispose();
     super.dispose();

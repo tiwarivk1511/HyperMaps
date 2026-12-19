@@ -10,8 +10,12 @@ import 'package:hyper_maps/ui/widgets/search_and_route_panel.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hyper_maps/main.dart';
 import 'package:hyper_maps/ui/screens/main_navigation_screen.dart';
+import 'package:hyper_maps/ui/screens/splash_screen.dart';
+import 'package:hyper_maps/ui/theme/app_theme.dart';
+import 'package:hyper_maps/ui/widgets/hyper_maps_logo.dart';
 import 'package:hyper_maps/ui/widgets/all_signals_drawer.dart';
 import 'package:hyper_maps/ui/widgets/drive_simulation_bar.dart';
+import 'package:hyper_maps/ui/widgets/sculta_3d_preview_sheet.dart';
 import 'package:hyper_maps/ui/widgets/signal_countdown_card.dart';
 import 'package:provider/provider.dart';
 import 'package:hyper_maps/models/navigation_route.dart' hide RideHailingOption;
@@ -25,8 +29,12 @@ import 'package:hyper_maps/models/transit_and_ride.dart';
 import 'package:hyper_maps/providers/navigation_provider.dart';
 import 'package:hyper_maps/services/ai_copilot_service.dart';
 import 'package:hyper_maps/services/audio_guidance_service.dart';
+import 'package:hyper_maps/services/live_websocket_service.dart';
+import 'package:hyper_maps/services/live_ws_transport.dart';
 import 'package:hyper_maps/services/osm_overpass_service.dart';
 import 'package:hyper_maps/services/permissions_service.dart';
+import 'package:hyper_maps/services/resilient_tile_provider.dart';
+import 'package:hyper_maps/services/sculta_scene_exporter.dart';
 import 'package:hyper_maps/services/routing_and_places_service.dart';
 import 'package:hyper_maps/services/traffic_signal_service.dart';
 import 'package:hyper_maps/services/transit_and_ride_service.dart';
@@ -203,7 +211,10 @@ class _FakeHttpClientResponse extends Stream<List<int>> implements HttpClientRes
       }
       if (ql.contains('way["building"]') && ql.contains('29.')) {
         _statusCode = 200;
-        final isSecondPatch = ql.contains('29.25') || ql.contains('77.95');
+        final isSecondPatch = ql.contains('29.25') ||
+            ql.contains('29.26') ||
+            ql.contains('77.95') ||
+            ql.contains('77.96');
         _bodyBytes = utf8.encode(
           jsonEncode({
             'elements': [
@@ -214,6 +225,12 @@ class _FakeHttpClientResponse extends Stream<List<int>> implements HttpClientRes
                   'building': isSecondPatch ? 'commercial' : 'apartments',
                   'building:levels': isSecondPatch ? '12' : '5',
                   'name': isSecondPatch ? 'Cyber Tower East' : 'Lotus Residency',
+                  if (isSecondPatch) ...{
+                    'building:colour': '#2B5288',
+                    'roof:colour': '#3A67A4',
+                    'roof:shape': 'pyramidal',
+                    'building:material': 'glass',
+                  },
                 },
                 'geometry': isSecondPatch
                     ? [
@@ -230,6 +247,413 @@ class _FakeHttpClientResponse extends Stream<List<int>> implements HttpClientRes
                         {'lat': 29.2004, 'lon': 77.9000},
                         {'lat': 29.2000, 'lon': 77.9000},
                       ],
+              },
+              if (isSecondPatch)
+                {
+                  'type': 'relation',
+                  'id': 66003,
+                  'tags': {
+                    'building': 'apartments',
+                    'building:levels': '14',
+                    'name': 'Oxford Courtyard Complex',
+                  },
+                  'members': [
+                    {
+                      'type': 'way',
+                      'role': 'outer',
+                      'geometry': [
+                        {'lat': 29.2420, 'lon': 77.9420},
+                        {'lat': 29.2420, 'lon': 77.9430},
+                        {'lat': 29.2430, 'lon': 77.9430},
+                        {'lat': 29.2430, 'lon': 77.9420},
+                        {'lat': 29.2420, 'lon': 77.9420},
+                      ],
+                    },
+                  ],
+                },
+              if (isSecondPatch) ...[
+                {
+                  'type': 'way',
+                  'id': 66004,
+                  'tags': {
+                    'building': 'apartments',
+                    'shop': 'mall',
+                    'name': 'Gaur City Mall Plaza',
+                  },
+                  'geometry': [
+                    {'lat': 29.2410, 'lon': 77.9410},
+                    {'lat': 29.2410, 'lon': 77.9416},
+                    {'lat': 29.2416, 'lon': 77.9416},
+                    {'lat': 29.2416, 'lon': 77.9410},
+                    {'lat': 29.2410, 'lon': 77.9410},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66005,
+                  'tags': {
+                    'building': 'industrial',
+                    'name': 'Noida Steel Factory',
+                  },
+                  'geometry': [
+                    {'lat': 29.2418, 'lon': 77.9410},
+                    {'lat': 29.2418, 'lon': 77.9415},
+                    {'lat': 29.2422, 'lon': 77.9415},
+                    {'lat': 29.2422, 'lon': 77.9410},
+                    {'lat': 29.2418, 'lon': 77.9410},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66006,
+                  'tags': {
+                    'building': 'house',
+                  },
+                  'geometry': [
+                    {'lat': 29.2401, 'lon': 77.9410},
+                    {'lat': 29.2401, 'lon': 77.9412},
+                    {'lat': 29.2403, 'lon': 77.9412},
+                    {'lat': 29.2403, 'lon': 77.9410},
+                    {'lat': 29.2401, 'lon': 77.9410},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66007,
+                  'tags': {
+                    'railway': 'station',
+                    'name': 'Ghaziabad Junction Railway Station',
+                  },
+                  'geometry': [
+                    {'lat': 29.2432, 'lon': 77.9410},
+                    {'lat': 29.2432, 'lon': 77.9418},
+                    {'lat': 29.2435, 'lon': 77.9418},
+                    {'lat': 29.2435, 'lon': 77.9410},
+                    {'lat': 29.2432, 'lon': 77.9410},
+                  ],
+                },
+                {
+                  'type': 'node',
+                  'id': 66008,
+                  'lat': 29.2445,
+                  'lon': 77.9445,
+                  'tags': {
+                    'railway': 'station',
+                    'station': 'subway',
+                    'name': 'Electronic City Metro Station',
+                  },
+                },
+                {
+                  'type': 'way',
+                  'id': 66009,
+                  'tags': {
+                    'historic': 'fort',
+                    'name': 'Lal Qila Historic Fort',
+                  },
+                  'geometry': [
+                    {'lat': 29.2450, 'lon': 77.9410},
+                    {'lat': 29.2450, 'lon': 77.9416},
+                    {'lat': 29.2456, 'lon': 77.9416},
+                    {'lat': 29.2456, 'lon': 77.9410},
+                    {'lat': 29.2450, 'lon': 77.9410},
+                  ],
+                },
+                {
+                  'type': 'node',
+                  'id': 66010,
+                  'lat': 29.2462,
+                  'lon': 77.9412,
+                  'tags': {
+                    'amenity': 'place_of_worship',
+                    'name': 'ISKCON Temple Noida',
+                  },
+                },
+                {
+                  'type': 'way',
+                  'id': 66011,
+                  'tags': {
+                    'tourism': 'museum',
+                    'name': 'National Heritage Museum',
+                  },
+                  'geometry': [
+                    {'lat': 29.2470, 'lon': 77.9430},
+                    {'lat': 29.2470, 'lon': 77.9435},
+                    {'lat': 29.2475, 'lon': 77.9435},
+                    {'lat': 29.2475, 'lon': 77.9430},
+                    {'lat': 29.2470, 'lon': 77.9430},
+                  ],
+                },
+                {
+                  'type': 'node',
+                  'id': 66012,
+                  'lat': 29.2485,
+                  'lon': 77.9448,
+                  'tags': {
+                    'railway': 'station',
+                    'operator': 'NCRTC',
+                    'name': 'Ghaziabad RRTS Namo Bharat Station',
+                  },
+                },
+                {
+                  'type': 'node',
+                  'id': 66013,
+                  'lat': 29.2495,
+                  'lon': 77.9410,
+                  'tags': {
+                    'historic': 'monument',
+                    'name': 'India Gate',
+                  },
+                },
+                {
+                  'type': 'node',
+                  'id': 66014,
+                  'lat': 29.2508,
+                  'lon': 77.9415,
+                  'tags': {
+                    'historic': 'tower',
+                    'man_made': 'tower',
+                    'name': 'Qutub Minar',
+                  },
+                },
+                {
+                  'type': 'node',
+                  'id': 66015,
+                  'lat': 29.2520,
+                  'lon': 77.9420,
+                  'tags': {
+                    'historic': 'tomb',
+                    'name': 'Taj Mahal',
+                  },
+                },
+                {
+                  'type': 'way',
+                  'id': 66016,
+                  'tags': {
+                    'amenity': 'place_of_worship',
+                    'religion': 'muslim',
+                    'name': 'Jama Masjid',
+                  },
+                  'geometry': [
+                    {'lat': 29.2530, 'lon': 77.9425},
+                    {'lat': 29.2530, 'lon': 77.9432},
+                    {'lat': 29.2536, 'lon': 77.9432},
+                    {'lat': 29.2536, 'lon': 77.9425},
+                    {'lat': 29.2530, 'lon': 77.9425},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66017,
+                  'tags': {
+                    'building': 'office',
+                    'name': 'TCS Corporate IT Park',
+                  },
+                  'geometry': [
+                    {'lat': 29.2540, 'lon': 77.9430},
+                    {'lat': 29.2540, 'lon': 77.9436},
+                    {'lat': 29.2546, 'lon': 77.9436},
+                    {'lat': 29.2546, 'lon': 77.9430},
+                    {'lat': 29.2540, 'lon': 77.9430},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66018,
+                  'tags': {
+                    'waterway': 'river',
+                    'name': 'Yamuna River',
+                  },
+                  'geometry': [
+                    {'lat': 29.2400, 'lon': 77.9460},
+                    {'lat': 29.2450, 'lon': 77.9465},
+                    {'lat': 29.2500, 'lon': 77.9470},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66019,
+                  'tags': {
+                    'highway': 'primary',
+                    'bridge': 'yes',
+                    'name': 'Signature River Bridge',
+                  },
+                  'geometry': [
+                    {'lat': 29.2450, 'lon': 77.9455},
+                    {'lat': 29.2450, 'lon': 77.9475},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66020,
+                  'tags': {
+                    'leisure': 'park',
+                    'name': 'Central City Green Park',
+                  },
+                  'geometry': [
+                    {'lat': 29.2420, 'lon': 77.9480},
+                    {'lat': 29.2420, 'lon': 77.9488},
+                    {'lat': 29.2428, 'lon': 77.9488},
+                    {'lat': 29.2428, 'lon': 77.9480},
+                    {'lat': 29.2420, 'lon': 77.9480},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66021,
+                  'tags': {
+                    'railway': 'subway',
+                    'bridge': 'viaduct',
+                    'name': 'Blue Line Metro Viaduct',
+                  },
+                  'geometry': [
+                    {'lat': 29.2465, 'lon': 77.9455},
+                    {'lat': 29.2465, 'lon': 77.9475},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66022,
+                  'tags': {
+                    'railway': 'rail',
+                    'bridge': 'yes',
+                    'name': 'Yamuna Rail Bridge',
+                  },
+                  'geometry': [
+                    {'lat': 29.2475, 'lon': 77.9455},
+                    {'lat': 29.2475, 'lon': 77.9475},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66023,
+                  'tags': {
+                    'railway': 'rail',
+                    'name': 'Northern Railway Main Line',
+                  },
+                  'geometry': [
+                    {'lat': 29.2485, 'lon': 77.9455},
+                    {'lat': 29.2485, 'lon': 77.9475},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66024,
+                  'tags': {
+                    'building': 'school',
+                    'amenity': 'school',
+                    'name': 'Delhi Public School',
+                  },
+                  'geometry': [
+                    {'lat': 29.2495, 'lon': 77.9480},
+                    {'lat': 29.2495, 'lon': 77.9486},
+                    {'lat': 29.2500, 'lon': 77.9486},
+                    {'lat': 29.2500, 'lon': 77.9480},
+                    {'lat': 29.2495, 'lon': 77.9480},
+                  ],
+                },
+                {
+                  'type': 'way',
+                  'id': 66025,
+                  'tags': {
+                    'building': 'yes',
+                  },
+                  'geometry': [
+                    {'lat': 29.2555, 'lon': 77.9490},
+                    {'lat': 29.2555, 'lon': 77.9496},
+                    {'lat': 29.2560, 'lon': 77.9496},
+                    {'lat': 29.2560, 'lon': 77.9490},
+                    {'lat': 29.2555, 'lon': 77.9490},
+                  ],
+                },
+                {
+                  'type': 'node',
+                  'id': 66026,
+                  'lat': 29.2556,
+                  'lon': 77.9491,
+                  'tags': {
+                    'historic': 'fort',
+                    'name': 'Purana Qila',
+                  },
+                },
+              ],
+            ],
+          }),
+        );
+        return;
+      }
+      if (ql.contains('railway') && ql.contains('28.81')) {
+        _statusCode = 200;
+        _bodyBytes = utf8.encode(
+          jsonEncode({
+            'elements': [
+              {
+                'type': 'relation',
+                'id': 56000,
+                'tags': {
+                  'route': 'subway',
+                  'name': 'Magenta Line',
+                  'ref': 'ML',
+                  'colour': 'magenta',
+                },
+                'members': [
+                  {
+                    'type': 'way',
+                    'ref': 56001,
+                    'role': '',
+                    'geometry': [
+                      {'lat': 28.7100, 'lon': 77.3100},
+                      {'lat': 28.7180, 'lon': 77.3180},
+                    ],
+                  },
+                  {
+                    'type': 'way',
+                    'ref': 56002,
+                    'role': '',
+                    'geometry': [
+                      {'lat': 28.7180, 'lon': 77.3180},
+                      {'lat': 28.7260, 'lon': 77.3260},
+                      {'lat': 28.7340, 'lon': 77.3340},
+                    ],
+                  },
+                  {
+                    'type': 'node',
+                    'ref': 56010,
+                    'role': 'stop',
+                    'lat': 28.7180,
+                    'lon': 77.3180,
+                  },
+                ],
+              },
+              {
+                'type': 'way',
+                'id': 56001,
+                'tags': {'railway': 'subway'},
+                'geometry': [
+                  {'lat': 28.7100, 'lon': 77.3100},
+                  {'lat': 28.7180, 'lon': 77.3180},
+                ],
+              },
+              {
+                'type': 'node',
+                'id': 56010,
+                'lat': 28.7180,
+                'lon': 77.3180,
+                'tags': {
+                  'railway': 'station',
+                  'station': 'subway',
+                  'name': 'Botanical Magenta Interchange',
+                },
+              },
+              {
+                'type': 'node',
+                'id': 56011,
+                'lat': 28.7340,
+                'lon': 77.3340,
+                'tags': {
+                  'railway': 'station',
+                  'station': 'subway',
+                  'name': 'Okhla Bird Sanctuary Metro',
+                },
               },
             ],
           }),
@@ -365,7 +789,8 @@ class _FakeHttpClientResponse extends Stream<List<int>> implements HttpClientRes
         );
         return;
       }
-      if (ql.contains('railway') || ql.contains('bus_station')) {
+      if (!ql.contains('way["building"]') &&
+          (ql.contains('railway') || ql.contains('bus_station'))) {
         _statusCode = 200;
         _bodyBytes = utf8.encode(
           jsonEncode({
@@ -447,11 +872,54 @@ class _FakeHttpClientResponse extends Stream<List<int>> implements HttpClientRes
                   'addr:city': 'Ghaziabad',
                 },
               },
+              {
+                'type': 'node',
+                'id': 92099,
+                'lat': 28.6062,
+                'lon': 77.4291,
+                'tags': {
+                  'amenity': 'hospital',
+                  'name': 'City Care Unrelated Clinic',
+                  'addr:city': 'Greater Noida',
+                },
+              },
             ],
           }),
         );
         return;
       }
+    }
+
+    if (url.host.contains('geocode.arcgis.com')) {
+      final q = (url.queryParameters['SingleLine'] ?? '').toLowerCase();
+      final candidates = <Map<String, dynamic>>[];
+      if (q.contains('gaur city mall')) {
+        candidates.addAll([
+          {
+            'address': 'Greater Noida, Gautam Buddha Nagar, Uttar Pradesh',
+            'location': {'x': 77.53601, 'y': 28.49615},
+            'score': 86.67,
+            'attributes': {
+              'Type': 'City',
+              'PlaceName': 'Greater Noida',
+              'Place_addr': 'Greater Noida, Gautam Buddha Nagar, Uttar Pradesh',
+            },
+          },
+          {
+            'address': 'Gaur City Mall',
+            'location': {'x': 77.429656, 'y': 28.605887},
+            'score': 78.7,
+            'attributes': {
+              'Type': 'Building',
+              'PlaceName': 'Gaur City Mall',
+              'Place_addr': 'Noida Greater Noida Link Rd, Gaur City, Uttar Pradesh 201009',
+            },
+          },
+        ]);
+      }
+      _statusCode = 200;
+      _bodyBytes = utf8.encode(jsonEncode({'candidates': candidates}));
+      return;
     }
 
     if (url.host.contains('photon.komoot.io')) {
@@ -516,6 +984,75 @@ class _FakeHttpClientResponse extends Stream<List<int>> implements HttpClientRes
         _bodyBytes = utf8.encode(jsonEncode({'type': 'FeatureCollection', 'features': features}));
         return;
       }
+    }
+
+    // Lightning Wayfinding OSRM GeoJSON & FOSSGIS Polyline6 mock for dedicated route tests
+    if ((url.host == 'router.project-osrm.org' || url.host == 'routing.openstreetmap.de') &&
+        url.path.contains('77.12')) {
+      final segments = url.path.split('/').last.split(';');
+      final isViaAlternate = segments.length >= 3;
+      final isPolyline6 = url.queryParameters['geometries'] == 'polyline6';
+      final pts = isViaAlternate
+          ? const [
+              LatLng(28.5500, 77.1200),
+              LatLng(28.5620, 77.1750),
+              LatLng(28.5780, 77.2200),
+              LatLng(28.5900, 77.2600),
+            ]
+          : const [
+              LatLng(28.5500, 77.1200),
+              LatLng(28.5580, 77.1550),
+              LatLng(28.5720, 77.2050),
+              LatLng(28.5900, 77.2600),
+            ];
+      final geomValue = isPolyline6
+          ? RoutingAndPlacesService.encodePolyline(pts, precision: 6)
+          : {
+              'type': 'LineString',
+              'coordinates': pts.map((p) => [p.longitude, p.latitude]).toList(),
+            };
+      _statusCode = 200;
+      _bodyBytes = utf8.encode(
+        jsonEncode({
+          'code': 'Ok',
+          'routes': [
+            {
+              'distance': isViaAlternate ? 14200.0 : 15800.0,
+              'duration': isViaAlternate ? 1320.0 : 1080.0,
+              'geometry': geomValue,
+              'legs': [
+                {
+                  'annotation': {
+                    'speed': [15.0, 14.0, 16.0],
+                    'duration': [360.0, 360.0, 360.0],
+                  },
+                  'steps': [
+                    {
+                      'name': isViaAlternate ? 'Ring Road Shortcut' : 'NH-48 Expressway',
+                      'distance': isViaAlternate ? 14200.0 : 15800.0,
+                      'maneuver': {
+                        'type': 'depart',
+                        'modifier': 'straight',
+                        'location': [pts.first.longitude, pts.first.latitude],
+                      },
+                    },
+                    {
+                      'name': 'Destination',
+                      'distance': 0.0,
+                      'maneuver': {
+                        'type': 'arrive',
+                        'modifier': '',
+                        'location': [pts.last.longitude, pts.last.latitude],
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      return;
     }
 
     _statusCode = 503;
@@ -999,6 +1536,30 @@ void main() {
       isTrue,
     );
 
+    // Exact POI beats broad City container & rejects unrelated single-word noise
+    final mallHits = await RoutingAndPlacesService.searchPlaces(
+      'Gaur City Mall Greater Noida',
+      proximityCenter: const LatLng(28.6060, 77.4295),
+    );
+    expect(mallHits, isNotEmpty);
+    expect(mallHits.first.title, 'Gaur City Mall');
+    expect(mallHits.any((p) => p.title.contains('City Care Unrelated')), isFalse);
+
+    // Typo tolerance & "near me" cleanup
+    final typoHits = await RoutingAndPlacesService.searchPlaces(
+      'Conaught Place',
+      proximityCenter: const LatLng(28.6129, 77.2295),
+    );
+    expect(typoHits, isNotEmpty);
+    expect(typoHits.first.title, contains('Connaught Place'));
+
+    final nearMeHits = await RoutingAndPlacesService.searchPlaces(
+      'cafe near me',
+      proximityCenter: const LatLng(28.6305, 77.2201),
+    );
+    expect(nearMeHits, isNotEmpty);
+    expect(nearMeHits.any((p) => p.title.toLowerCase().contains('blue tokai')), isTrue);
+
     final provider = NavigationProvider();
     final instant = await provider.submitInstantSearch('Connaught Place');
     expect(instant?.title, contains('Connaught Place'));
@@ -1170,9 +1731,10 @@ void main() {
     await tester.tap(find.text('Terrain'));
     await tester.pump(const Duration(milliseconds: 200));
 
-    final tileLayer = tester.widget<TileLayer>(find.byType(TileLayer));
+    final tileLayer = tester.widget<TileLayer>(find.byType(TileLayer).first);
     expect(tileLayer.maxNativeZoom, 17);
     expect(tileLayer.maxZoom, double.infinity);
+    expect(find.byType(TileLayer), findsNWidgets(2)); // Terrain base + 3D Satellite relief blend
 
     // Tap zoom-in (+) repeatedly from initial 15.2 to exceed zoom 19 without clamping
     for (int i = 0; i < 8; i++) {
@@ -1731,39 +2293,94 @@ void main() {
     expect(snap.signals.first.junctionName, contains('NH-9'));
   });
 
-  test('District & nearby city signals accumulate cleanly across swipe/scroll camera updates',
+  test('Traffic signals filter strictly to visible screen bounds and update dynamically on map scroll',
       () async {
     OsmOverpassService.resetCachesForTesting();
     final provider = NavigationProvider();
     addTearDown(provider.dispose);
 
-    // Fetch initial area signals (28.632, 77.484 -> NH-9 signal)
+    // Fetch initial visible area signals (28.632, 77.484 -> NH-9 signal)
+    provider.onMapCameraChanged(
+      const LatLng(28.6320, 77.4840),
+      15.5,
+      bounds: (swLat: 28.610, swLng: 77.460, neLat: 28.655, neLng: 77.510),
+    );
     await provider.refreshViewportForTesting(
       const LatLng(28.6320, 77.4840),
       15.5,
       forceRefresh: true,
     );
     expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88010'), isTrue);
+    expect(provider.visibleSignals.every((s) => s.id == 'OSM_VP_88010'), isTrue);
 
-    // Swipe/scroll to nearby city/district area (29.120, 77.820 -> GT Road Hapur Tiraha)
+    // Scroll to another area (29.120, 77.820 -> GT Road Hapur Tiraha): list updates to ONLY new viewport signals
     provider.onMapCameraChanged(
       const LatLng(29.1200, 77.8200),
-      12.5,
+      14.5,
       bounds: (swLat: 29.06, swLng: 77.74, neLat: 29.18, neLng: 77.90),
     );
     await Future<void>.delayed(const Duration(milliseconds: 550));
 
-    // Cumulative store keeps BOTH the initial signal AND the swiped/district nearby-city signal
+    expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88099'), isTrue);
+    expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88010'), isFalse);
+
+    // Scrolling back immediately updates signal list back to the original screen area
+    provider.onMapCameraChanged(
+      const LatLng(28.6320, 77.4840),
+      15.5,
+      bounds: (swLat: 28.610, swLng: 77.460, neLat: 28.655, neLng: 77.510),
+    );
+    expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88010'), isTrue);
+    expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88099'), isFalse);
+
+    // Zoom in tightly around NH-9 signal (28.6380, 77.4900) -> only that zoomed-in signal remains
+    provider.onMapCameraChanged(
+      const LatLng(28.6380, 77.4900),
+      17.0,
+      bounds: (swLat: 28.634, swLng: 77.486, neLat: 28.642, neLng: 77.494),
+    );
+    expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88010'), isTrue);
+    expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88099'), isFalse);
+
+    // Zoom in tightly away from NH-9 signal -> signal immediately drops out of visible bounds
+    provider.onMapCameraChanged(
+      const LatLng(28.6300, 77.4820),
+      17.2,
+      bounds: (swLat: 28.626, swLng: 77.478, neLat: 28.634, neLng: 77.486),
+    );
+    expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88010'), isFalse);
+
+    // Zoom out cleanly across wide bounds spanning both -> both signals update into the list immediately
+    provider.onMapCameraChanged(
+      const LatLng(28.8800, 77.6500),
+      11.0,
+      bounds: (swLat: 28.600, swLng: 77.450, neLat: 29.180, neLng: 77.900),
+    );
     expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88010'), isTrue);
     expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88099'), isTrue);
 
-    // Direct district fetch also succeeds
-    final districtSnap = await OsmOverpassService.fetchDistrictAndNearbySignals(
-      const LatLng(29.1200, 77.8200),
-      forceRefresh: true,
+    // Zoom back in -> narrows traffic signals list back to zoomed-in screen bounds
+    provider.onMapCameraChanged(
+      const LatLng(28.6320, 77.4840),
+      16.8,
+      bounds: (swLat: 28.615, swLng: 77.465, neLat: 28.650, neLng: 77.505),
     );
-    expect(districtSnap.fetchSucceeded, isTrue);
-    expect(districtSnap.signals.any((s) => s.id == 'OSM_VP_88099'), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88010'), isTrue);
+    expect(provider.activeSignals.any((s) => s.id == 'OSM_VP_88099'), isFalse);
+
+    // Memoized polydata returns identical instance cleanly when unchanged, and envelope cache hits in 0ms
+    final poly1 = provider.signalGeoJsonPolydata;
+    final poly2 = provider.signalGeoJsonPolydata;
+    expect(identical(poly1, poly2), isTrue);
+
+    final cachedEnvelopeSnap = await OsmOverpassService.fetchViewportSignalsWithRoads(
+      const LatLng(28.6325, 77.4845),
+      zoom: 16.8,
+      bounds: (swLat: 28.615, swLng: 77.465, neLat: 28.650, neLng: 77.505),
+    );
+    expect(cachedEnvelopeSnap.fetchSucceeded, isTrue);
+    expect(cachedEnvelopeSnap.signals.any((s) => s.id == 'OSM_VP_88010'), isTrue);
   });
 
   test('Full-map 3D buildings accumulate across swipes without losing earlier patches',
@@ -1790,6 +2407,44 @@ void main() {
     final tower = provider.buildings3D.firstWhere((b) => b.id == 'B_66002');
     expect(tower.kind, 'commercial');
     expect(tower.polygon.length, 4); // Closed ring vertex deduped cleanly
+    expect(tower.roofShape, 'pyramidal');
+    expect(tower.material, 'glass');
+    expect(tower.wallColor, const Color(0xFF2B5288));
+    expect(tower.roofColor, const Color(0xFF3A67A4));
+    expect(provider.buildings3D.any((b) => b.id == 'B_66003'), isTrue);
+
+    // Wide full-screen bounds with 0m center move populates remaining sectors via spatial grid tiling
+    provider.onMapCameraChanged(
+      const LatLng(29.2002, 77.9002),
+      15.2,
+      bounds: (swLat: 29.185, swLng: 77.880, neLat: 29.255, neLng: 77.955),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(provider.buildings3D.any((b) => b.id == 'B_66001'), isTrue);
+    expect(provider.buildings3D.any((b) => b.id == 'B_66003'), isTrue);
+
+    // Distinct architectural categories: Mall, Industrial Factory, House, Metro & Railway Station
+    final mall = provider.buildings3D.firstWhere((b) => b.id == 'B_66004');
+    expect(mall.kind, 'mall');
+
+    final factory = provider.buildings3D.firstWhere((b) => b.id == 'B_66005');
+    expect(factory.kind, 'industrial');
+    expect(factory.roofShape, 'sawtooth');
+    expect(factory.heightMeters, lessThan(16.0));
+
+    final house = provider.buildings3D.firstWhere((b) => b.id == 'B_66006');
+    expect(house.kind, 'house');
+    expect(house.roofShape, 'hipped');
+    expect(house.heightMeters, lessThanOrEqualTo(8.5));
+
+    final trainStn = provider.buildings3D.firstWhere((b) => b.id == 'B_66007');
+    expect(trainStn.kind, 'train_station');
+    expect(trainStn.roofShape, 'vaulted');
+
+    final metroStn = provider.buildings3D.firstWhere((b) => b.id == 'B_STN_66008');
+    expect(metroStn.kind, 'metro_station');
+    expect(metroStn.roofShape, 'vaulted');
+    expect(metroStn.minHeightMeters, greaterThan(0.0));
   });
 
   testWidgets('Transit Mode loads city metro lines/stations and renders Transit Mode UI cleanly',
@@ -1823,12 +2478,499 @@ void main() {
     );
     expect(find.text('Central Metro Hub'), findsAtLeastNWidgets(1));
 
-    // MapLayersSheet also exposes Transit Mode toggle chip
+    // MapLayersSheet also exposes Transit Mode and 3D Satellite toggle chips
     await tester.tap(find.byIcon(Icons.layers_rounded).first);
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Transit Mode'), findsOneWidget);
+    expect(find.text('3D Satellite'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Calling openTransitPlanner immediately activates Transit Mode, Directions & computes transit timetables
+    provider.openTransitPlanner();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 350)));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(provider.travelMode, TravelMode.transit);
+    expect(provider.isDirectionsMode, isTrue);
+    expect(provider.showTransitOverlay, isTrue);
+    expect(provider.transitRoutes, isNotEmpty);
+    expect(provider.availableRoutes, isNotEmpty);
+
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('HyperMapsLogoPin uses uploaded pin image asset cleanly across light & dark wrappers',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          backgroundColor: Color(0xFF040814),
+          body: Center(
+            child: HyperMapsFullLogo(logoSize: 72),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+
+    final imgFinder = find.byType(Image);
+    expect(imgFinder, findsOneWidget);
+    final imgWidget = tester.widget<Image>(imgFinder);
+    expect(imgWidget.image, isA<AssetImage>());
+    expect((imgWidget.image as AssetImage).assetName, kHyperMapsPinAsset);
+    expect(find.text('HyperMaps'), findsOneWidget);
+    expect(find.text('BY HYPERLOGICS INFOTECH'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Modern SplashScreen renders animated branding cleanly across desktop, tablet & mobile and transitions on Explore tap',
+      (WidgetTester tester) async {
+    for (final size in [
+      const Size(1366, 860),
+      const Size(920, 720),
+      const Size(412, 820),
+    ]) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpWidget(
+        HyperMapsApp(key: ValueKey(size), enableSplash: true),
+      );
+      await tester.pump(const Duration(milliseconds: 450));
+
+      expect(find.byType(SplashScreen), findsOneWidget);
+      expect(find.byType(HyperMapsLogoPin), findsOneWidget);
+      expect(find.text('HyperMaps'), findsOneWidget);
+      expect(find.text('BY HYPERLOGICS INFOTECH'), findsOneWidget);
+      expect(find.text('3D City Grid'), findsOneWidget);
+      expect(find.text('Live Signals'), findsOneWidget);
+      expect(find.text('Transit & AI'), findsOneWidget);
+      expect(find.text('Explore App'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+
+    // Verify tapping Explore App transitions cleanly into MainNavigationScreen
+    await tester.tap(find.byType(OutlinedButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(find.byType(MainNavigationScreen), findsOneWidget);
+    expect(find.text('Explore Map'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await tester.binding.setSurfaceSize(null);
   });
+
+  testWidgets('HyperMaps starts in Light Mode street map with logo-themed MapLayersSheet UI',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 820));
+    await tester.pumpWidget(const HyperMapsApp());
+    await tester.pump(const Duration(milliseconds: 250));
+
+    final BuildContext ctx = tester.element(find.byType(MainNavigationScreen));
+    final nav = Provider.of<NavigationProvider>(ctx, listen: false);
+    expect(nav.mapTileStyle, MapTileStyle.voyagerStreet);
+    expect(nav.isLightMapStyle, isTrue);
+    expect(Theme.of(ctx).brightness, Brightness.light);
+
+    // Speed limit pill ("50") in DriveSimulationBar must use dark ink on Light theme
+    final limitText = tester.widget<Text>(
+      find.descendant(
+        of: find.byType(DriveSimulationBar),
+        matching: find.text('${nav.currentRoadSpeedLimitKmH}'),
+      ),
+    );
+    expect(limitText.style?.color, AppTheme.lightInkPrimary);
+
+    // Selecting a searched place renders searchedPlacePin without RenderFlex overflow
+    await tester.tap(find.byType(TextField).first);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.tap(find.text('Connaught Place, New Delhi'));
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(tester.takeException(), isNull);
+
+    // Open MapLayersSheet and verify modernized sections + style switching
+    await tester.tap(find.byIcon(Icons.layers_rounded).first);
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(find.text('Map Layers'), findsOneWidget);
+    expect(find.text('MAP STYLE'), findsOneWidget);
+    expect(find.text('3D VIEW & MAP DETAILS'), findsOneWidget);
+    expect(find.text('LIVE TRAFFIC, TRANSIT & SAFETY'), findsOneWidget);
+    expect(find.text('Street / Clean'), findsOneWidget);
+
+    await tester.tap(find.text('Cyber Dark'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(nav.mapTileStyle, MapTileStyle.cyberDark);
+    expect(nav.isLightMapStyle, isFalse);
+    expect(Theme.of(tester.element(find.byType(MainNavigationScreen))).brightness, Brightness.dark);
+    expect(tester.takeException(), isNull);
+
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  test('LiveWebSocketService & NavigationProvider sync hazards/signals and ResilientTileProvider silences socket drops',
+      () async {
+    final tileProvider = ResilientTileProvider();
+    expect(tileProvider.silenceExceptions, isTrue);
+    await tileProvider.closeShared();
+
+    final serverInbound = <Map<String, dynamic>>[];
+    final serverMessages = StreamController<String>.broadcast();
+    final channelDone = Completer<void>();
+
+    final wsService = LiveWebSocketService(
+      endpointUrl: 'ws://mock.local/ws/live',
+      connector: (_) async => _TestLiveWsChannel(
+        inboundLog: serverInbound,
+        serverStream: serverMessages,
+        doneCompleter: channelDone,
+      ),
+    );
+
+    final provider = NavigationProvider(webSocketService: wsService);
+    addTearDown(provider.dispose);
+
+    await wsService.connect();
+    await Future<void>.delayed(Duration.zero);
+    expect(provider.wsConnectionState, LiveWsConnectionState.connected);
+    expect(serverInbound.any((m) => m['type'] == 'ping'), isTrue);
+    expect(serverInbound.any((m) => m['type'] == 'subscribe_viewport'), isTrue);
+
+    // Server replies with pong -> latency recorded cleanly
+    final sentTs = serverInbound.firstWhere((m) => m['type'] == 'ping')['ts'];
+    serverMessages.add(jsonEncode({
+      'type': 'pong',
+      'ts': sentTs,
+      'server_epoch': 1766060000,
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(provider.wsLatencyMs, isNotNull);
+
+    // Outbound crowd hazard report sent over WebSocket
+    provider.reportIncident(IncidentType.roadwork);
+    expect(
+      serverInbound.any(
+        (m) => m['type'] == 'hazard_report' && m['kind'] == 'roadwork',
+      ),
+      isTrue,
+    );
+
+    // Incoming remote hazard broadcast appears immediately on visibleIncidents
+    serverMessages.add(jsonEncode({
+      'type': 'hazard_broadcast',
+      'server_epoch': 1766060005,
+      'hazard': {
+        'id': 'REMOTE_WS_HAZ_9',
+        'kind': 'accident',
+        'lat': 28.6140,
+        'lng': 77.2310,
+        'title': 'Live Collision',
+        'description': 'Reported by peer via WebSocket',
+      },
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(provider.visibleIncidents.any((e) => e.id == 'REMOTE_WS_HAZ_9'), isTrue);
+
+    await serverMessages.close();
+  });
+
+  test('Lightning Wayfinding races GeoJSON & Polyline6, synthesizes alternates & snaps Transit legs',
+      () async {
+    const start = LatLng(28.5500, 77.1200);
+    const end = LatLng(28.5900, 77.2600);
+
+    // 1. Encoded Polyline5 & Polyline6 round-trip fidelity
+    final poly6 = RoutingAndPlacesService.encodePolyline([start, end], precision: 6);
+    final decoded6 = RoutingAndPlacesService.decodeEncodedPolyline(poly6, precision: 6);
+    expect(decoded6.length, 2);
+    expect(decoded6.first.latitude, closeTo(start.latitude, 0.00001));
+    expect(decoded6.last.longitude, closeTo(end.longitude, 0.00001));
+
+    // 2. Lightning Wayfinding returns Fastest + Shortest alternate road corridors + GeoJSON FeatureCollection
+    final routes = await RoutingAndPlacesService.calculateRoutes(
+      waypoints: const [start, end],
+      originName: 'Vasant Vihar',
+      destinationName: 'Noida Gateway',
+      travelMode: TravelMode.drive,
+      forceRefresh: true,
+    );
+    expect(routes.length, greaterThanOrEqualTo(2));
+    expect(routes.any((r) => r.routeBadge.contains('Fastest')), isTrue);
+    expect(routes.any((r) => r.routeBadge.contains('Shortest')), isTrue);
+
+    final fc = RoutingAndPlacesService.buildRoutesGeoJsonFeatureCollection(
+      routes,
+      activeRouteId: routes.first.id,
+    );
+    expect(fc['type'], 'FeatureCollection');
+    final fcFeatures = fc['features'] as List<dynamic>;
+    expect(fcFeatures.length, routes.length);
+    final firstProps = (fcFeatures.first as Map<String, dynamic>)['properties'] as Map<String, dynamic>;
+    expect((firstProps['encoded_polyline6'] as String).isNotEmpty, isTrue);
+
+    // 3. Transit legs snap to multi-point street/rail polylines instead of 2-point straight beams
+    final transitOptions = await TransitAndRideService.planTransitRoutes(
+      origin: start,
+      destination: end,
+      originName: 'Vasant Vihar',
+      destinationName: 'Noida Gateway',
+      provider: MapProviderEngine.googleMaps,
+    );
+    expect(transitOptions, isNotEmpty);
+    for (final leg in transitOptions.first.legs) {
+      expect(leg.polyline.length, greaterThan(2));
+    }
+  });
+
+  testWidgets('Route preview & Transit planner keep Drive HUD hidden until Start Drive',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1366, 860));
+    await tester.pumpWidget(const HyperMapsApp());
+    await tester.pump(const Duration(milliseconds: 250));
+
+    // Open Directions -> Transit mode -> Plan routes without starting Drive Mode
+    await tester.tap(find.text('Transit').first);
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(find.text('PUBLIC TRANSPORT'), findsOneWidget);
+    // Driving Lane Guidance & Drive Safety HUD must NOT overlap Transit/Preview screen
+    expect(find.text('Lane Guidance'), findsNothing);
+    expect(find.text('DRIVE SAFETY RADAR'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  test('OSM Metro route relations stitch contiguous tracks, color-link stations & snap Transit legs',
+      () async {
+    OsmOverpassService.resetCachesForTesting();
+    final snap = await OsmOverpassService.fetchViewportTransitNetwork(
+      const LatLng(28.7220, 77.3220),
+      forceRefresh: true,
+    );
+
+    // Fragmented member ways (56001 + 56002) stitch into 1 continuous relation line and deduplicate standalone way 56001
+    expect(snap.lines.length, 1);
+    expect(snap.lines.first.name, 'Magenta Line');
+    expect(snap.lines.first.color, const Color(0xFFC026D3));
+    expect(snap.lines.first.polyline.length, greaterThanOrEqualTo(4));
+
+    // Station at stop node inherits the Magenta Line color & line code badge
+    final interchange = snap.stations.firstWhere(
+      (s) => s.title.contains('Botanical Magenta'),
+    );
+    expect(interchange.color, const Color(0xFFC026D3));
+    expect(interchange.badgeText, contains('ML'));
+
+    // Transit planner snaps its Metro leg directly onto the stitched Magenta Line track
+    final transitOptions = await TransitAndRideService.planTransitRoutes(
+      origin: const LatLng(28.7175, 77.3175),
+      destination: const LatLng(28.7345, 77.3345),
+      originName: 'Sector 38',
+      destinationName: 'Okhla Phase II',
+      provider: MapProviderEngine.googleMaps,
+    );
+    expect(transitOptions, isNotEmpty);
+    final railLeg = transitOptions.first.legs.firstWhere((l) => l.type == TransitLineType.metro);
+    expect(railLeg.lineName, 'Magenta Line');
+    expect(railLeg.lineColor, const Color(0xFFC026D3));
+    expect(railLeg.polyline.length, greaterThanOrEqualTo(4));
+  });
+
+  test('3D landmark & RRTS/Fort/Temple/Museum archetypes classify with distinct roofs and heights',
+      () async {
+    OsmOverpassService.resetCachesForTesting();
+    final snap = await OsmOverpassService.fetch3DBuildingsSnapshot(
+      const LatLng(29.2450, 77.9450),
+      zoom: 15.2,
+      bounds: (swLat: 29.235, swLng: 77.935, neLat: 29.255, neLng: 77.955),
+      forceRefresh: true,
+    );
+
+    final fort = snap.buildings.firstWhere((b) => b.id == 'B_66009');
+    expect(fort.kind, 'historic_fort');
+    expect(fort.roofShape, 'battlement');
+    expect(fort.heightMeters, greaterThanOrEqualTo(21.0));
+
+    final temple = snap.buildings.firstWhere((b) => b.id == 'B_LMK_66010');
+    expect(temple.kind, 'temple_heritage');
+    expect(temple.roofShape, 'temple_shikhara');
+
+    final museum = snap.buildings.firstWhere((b) => b.id == 'B_66011');
+    expect(museum.kind, 'monument_attraction');
+    expect(museum.roofShape, 'pyramidal');
+
+    final rrts = snap.buildings.firstWhere((b) => b.id == 'B_STN_66012');
+    expect(rrts.kind, 'rrts_station');
+    expect(rrts.roofShape, 'vaulted');
+    expect(rrts.minHeightMeters, greaterThan(0.0));
+
+    // Iconic Monuments, Corporate Towers, Bridges, Rivers & Parks
+    final indiaGate = snap.buildings.firstWhere((b) => b.id == 'B_LMK_66013');
+    expect(indiaGate.kind, 'arch_monument');
+    expect(indiaGate.roofShape, 'arch');
+    expect(indiaGate.minLat, isNotNull);
+
+    final qutub = snap.buildings.firstWhere((b) => b.id == 'B_LMK_66014');
+    expect(qutub.kind, 'tower_minaret');
+    expect(qutub.roofShape, 'minar');
+
+    final taj = snap.buildings.firstWhere((b) => b.id == 'B_LMK_66015');
+    expect(taj.kind, 'taj_mausoleum');
+    expect(taj.roofShape, 'taj_dome');
+
+    final masjid = snap.buildings.firstWhere((b) => b.id == 'B_66016');
+    expect(masjid.kind, 'mosque_dome');
+    expect(masjid.roofShape, 'mosque_dome');
+
+    final corp = snap.buildings.firstWhere((b) => b.id == 'B_66017');
+    expect(corp.kind, 'corporate_tower');
+    expect(corp.heightMeters, greaterThanOrEqualTo(28.0));
+
+    final river = snap.buildings.firstWhere((b) => b.id == 'B_WTR_66018');
+    expect(river.kind, 'water_river');
+    expect(river.polygon.length, greaterThanOrEqualTo(4));
+
+    final bridge = snap.buildings.firstWhere((b) => b.id == 'B_BRG_66019');
+    expect(bridge.kind, 'bridge_3d');
+    expect(bridge.minHeightMeters, greaterThan(4.0));
+
+    final park = snap.buildings.firstWhere((b) => b.id == 'B_PRK_66020');
+    expect(park.kind, 'park_terrain');
+
+    final metroBridge = snap.buildings.firstWhere((b) => b.id == 'B_BRG_66021');
+    expect(metroBridge.kind, 'metro_bridge_3d');
+    expect(metroBridge.minHeightMeters, greaterThan(5.0));
+
+    final railBridge = snap.buildings.firstWhere((b) => b.id == 'B_BRG_66022');
+    expect(railBridge.kind, 'rail_bridge_3d');
+    expect(railBridge.minHeightMeters, greaterThan(4.0));
+
+    final railTrack = snap.buildings.firstWhere((b) => b.id == 'B_TRK_66023');
+    expect(railTrack.kind, 'railway_track_3d');
+    expect(railTrack.minHeightMeters, 0.0);
+
+    final school = snap.buildings.firstWhere((b) => b.id == 'B_66024');
+    expect(school.kind, 'school_campus');
+    expect(school.roofShape, 'gabled');
+
+    // Anonymous OSM building polygon enclosing Purana Qila node promotes directly to historic_fort
+    final promotedFort = snap.buildings.firstWhere((b) => b.id == 'B_66025');
+    expect(promotedFort.kind, 'historic_fort');
+    expect(promotedFort.roofShape, 'battlement');
+    expect(promotedFort.name, 'Purana Qila');
+  });
+
+  testWidgets('Sculta3DPreviewSheet displays watertight layout and switches views',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    for (final path in const [
+      'assets/3d/hypermaps_city_layout.sculta',
+      'assets/3d/hypermaps_city_layout.glb',
+      'assets/3d/hypermaps_city_layout_iso.png',
+      'assets/3d/hypermaps_city_layout_quad.png',
+      'assets/3d/hypermaps_city_layout_top.png',
+      'assets/3d/hypermaps_city_layout_blueprint.svg',
+    ]) {
+      final f = File(path);
+      expect(f.existsSync(), isTrue, reason: 'Missing Sculta asset: $path');
+      expect(f.lengthSync(), greaterThan(100), reason: 'Empty Sculta asset: $path');
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: const Scaffold(body: Sculta3DPreviewSheet()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sculta 3D City Layout'), findsOneWidget);
+    expect(find.text('Isometric'), findsOneWidget);
+    expect(find.text('4-View Quad'), findsOneWidget);
+    expect(find.text('Top-Down'), findsOneWidget);
+
+    await tester.tap(find.text('4-View Quad'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsOneWidget);
+
+    await tester.tap(find.text('Top-Down'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsOneWidget);
+
+    for (final name in const [
+      'india_gate',
+      'taj_mahal',
+      'red_fort',
+      'qutub_minar',
+      'temple_heritage',
+      'mosque_dome',
+      'rrts_station',
+      'metro_station',
+      'train_station',
+      'corporate_tower',
+      'school_campus',
+      'mall',
+    ]) {
+      for (final ext in const ['sculta', 'glb', 'png']) {
+        final f = File('assets/3d/models/$name.$ext');
+        expect(f.existsSync(), isTrue, reason: 'Missing Sculta model: ${f.path}');
+        expect(f.lengthSync(), greaterThan(500), reason: 'Empty Sculta model: ${f.path}');
+      }
+    }
+
+    // Live viewport exporter converts real OSM footprints into valid Sculta-Pipe
+    final script = ScultaSceneExporter.exportViewportToSculta(
+      center: const LatLng(28.6129, 77.2295),
+      footprints: const [
+        Building3DFootprint(
+          id: 'B_IG_1',
+          polygon: [
+            LatLng(28.6128, 77.2294),
+            LatLng(28.6128, 77.2296),
+            LatLng(28.6130, 77.2296),
+            LatLng(28.6130, 77.2294),
+          ],
+          heightMeters: 42.0,
+          name: 'India Gate',
+          kind: 'arch_monument',
+        ),
+      ],
+    );
+    expect(script, contains('units("m")'));
+    expect(script, contains('extrude2d(['));
+    expect(script, contains('z1=42.00'));
+    expect(script, contains('warm_sandstone'));
+  });
+}
+
+class _TestLiveWsChannel implements LiveWsChannel {
+  final List<Map<String, dynamic>> inboundLog;
+  final StreamController<String> serverStream;
+  final Completer<void> doneCompleter;
+
+  _TestLiveWsChannel({
+    required this.inboundLog,
+    required this.serverStream,
+    required this.doneCompleter,
+  });
+
+  @override
+  Stream<String> get messages => serverStream.stream;
+
+  @override
+  Future<void> get done => doneCompleter.future;
+
+  @override
+  void sendText(String payload) {
+    inboundLog.add(jsonDecode(payload) as Map<String, dynamic>);
+  }
+
+  @override
+  Future<void> close([int? code, String? reason]) async {
+    if (!doneCompleter.isCompleted) doneCompleter.complete();
+  }
 }

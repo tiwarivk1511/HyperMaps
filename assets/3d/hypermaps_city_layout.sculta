@@ -1,0 +1,389 @@
+# HyperMaps 3D City & Iconic Heritage Layout (Sculta-Pipe v0.4)
+# Units: meters, Z-up, diorama footprint 160m x 120m (X: -80..80, Y: -60..60)
+
+units("m")
+
+# ---------------- Reusable Macros ----------------
+def ring(n, r, z=0) = [(r * cos(2 * pi * i / n), r * sin(2 * pi * i / n), z) for i in range(n)]
+
+# Stylised low-poly tree (used with inst())
+_trunk = cyl(0.30, 2.2, segs=8, z0=0) | mat("tree_bark", color=(0.42, 0.28, 0.16), roughness=0.9)
+_canopy_lo = cone(1.60, 0.28, 2.5, segs=10, z0=1.55) | mat("tree_leaf_dark", color=(0.14, 0.50, 0.24), roughness=0.78)
+_canopy_hi = cone(1.12, 0.08, 2.0, segs=10, z0=3.0) | mat("tree_leaf_light", color=(0.24, 0.68, 0.34), roughness=0.72)
+_tree_proto = _trunk | add(_canopy_lo) | add(_canopy_hi)
+
+# Onion dome helper using revolve around Z
+def onion_dome(r, h, z0, mname, col, segs=24) = revolve([
+  (0, 0), (r * 0.92, 0), (r * 1.0, h * 0.22), (r * 0.96, h * 0.44),
+  (r * 0.72, h * 0.68), (r * 0.34, h * 0.86), (r * 0.12, h * 0.95), (0, h)
+], segs=segs) | move(0, 0, z0) | mat(mname, color=col, roughness=0.28, metallic=0.05)
+
+# ---------------- 1. Terrain Base & Yamuna River Channel ----------------
+_river_cut = extrude2d([
+  (10, -62), (28, -62), (24, -22), (31, 18), (27, 62),
+  (9, 62), (13, 18), (6, -22)
+], z0=-2.6, z1=1.2)
+
+terrain = box(160, 120, 4.0, at=(0, 0, -2.0))
+  | cut(_river_cut)
+  | mat("terrain_ground", color=(0.86, 0.88, 0.84), roughness=0.92)
+  | group("terrain")
+
+yamuna_water = extrude2d([
+  (10.6, -59.8), (27.4, -59.8), (23.4, -22), (30.4, 18), (26.4, 59.8),
+  (9.6, 59.8), (13.6, 18), (6.6, -22)
+], z0=-2.2, z1=-0.55)
+  | mat("river_water", color=(0.14, 0.56, 0.88), roughness=0.08, transmission=0.62, ior=1.33, alpha=0.88)
+  | group("terrain/water")
+
+# Arterial road network strips (ground level slightly proud at z=0.0..0.18)
+road_ew_w = box(86, 10.0, 0.22, at=(-36, -2, 0.08))
+  | mat("asphalt_road", color=(0.24, 0.27, 0.32), roughness=0.86)
+  | group("roads")
+road_ew_e = box(46, 10.0, 0.22, at=(55, -2, 0.08))
+  | mat("asphalt_road", color=(0.24, 0.27, 0.32), roughness=0.86)
+  | group("roads")
+road_ns_w = box(8.2, 114, 0.22, at=(-18, 0, 0.08))
+  | mat("asphalt_road", color=(0.24, 0.27, 0.32), roughness=0.86)
+  | group("roads")
+road_ns_e = box(8.2, 114, 0.22, at=(46, 0, 0.08))
+  | mat("asphalt_road", color=(0.24, 0.27, 0.32), roughness=0.86)
+  | group("roads")
+
+# Road dashed center markings
+_stripe_proto = box(3.2, 0.35, 0.08, at=(0, 0, 0.22))
+  | mat("road_marking_white", color=(0.95, 0.96, 0.98), roughness=0.6)
+road_stripes = inst(
+  _stripe_proto,
+  at=[(-74, -2, 0), (-66, -2, 0), (-58, -2, 0), (-34, -2, 0), (-28, -2, 0), (54, -2, 0), (62, -2, 0), (70, -2, 0)],
+  group="roads/markings",
+  name="road_stripe"
+)
+
+# Central Roundabout & Traffic Signal Junction (-18, -2)
+roundabout_island = cyl(4.6, 0.42, segs=32, z0=0.0)
+  | move(-18, -2, 0.0)
+  | mat("roundabout_lawn", color=(0.26, 0.68, 0.36), roughness=0.8)
+  | group("roads/junction")
+roundabout_curb = pipe(5.1, 4.4, 0.48, segs=32, z0=0.0)
+  | move(-18, -2, 0.0)
+  | mat("concrete_curb", color=(0.76, 0.78, 0.80), roughness=0.75)
+  | group("roads/junction")
+
+# 4 Traffic Signal Gantries at roundabout corners
+def signal_gantry(tx, ty, rz, suffix) = (
+  cyl(0.18, 5.2, segs=12, z0=0)
+    | add(box(0.55, 0.55, 1.5, at=(0, 0, 4.8)))
+    | rot(0, 0, rz) | move(tx, ty, 0.0)
+    | mat("signal_pole_" + suffix, color=(0.18, 0.21, 0.26), metallic=0.65, roughness=0.35)
+)
+sig_nw = signal_gantry(-24.2, 4.6, 0, "nw") | group("roads/signals")
+sig_ne = signal_gantry(-11.8, 4.6, 0, "ne") | group("roads/signals")
+sig_sw = signal_gantry(-24.2, -8.6, 0, "sw") | group("roads/signals")
+sig_se = signal_gantry(-11.8, -8.6, 0, "se") | group("roads/signals")
+
+sig_light_red = [
+  sphere(0.22, segs=12, at=(-24.2, 4.28, 5.2)),
+  sphere(0.22, segs=12, at=(-11.8, -8.92, 5.2)),
+]
+  | mat("signal_red", color=(0.95, 0.16, 0.16), emissive=(1.0, 0.18, 0.18), emissive_strength=2.4)
+  | group("roads/signals")
+sig_light_grn = [
+  sphere(0.22, segs=12, at=(-11.8, 4.28, 4.4)),
+  sphere(0.22, segs=12, at=(-24.2, -8.92, 4.4)),
+]
+  | mat("signal_green", color=(0.10, 0.88, 0.42), emissive=(0.12, 0.96, 0.45), emissive_strength=2.4)
+  | group("roads/signals")
+
+# ---------------- 2. Road Flyover / Cable-Stayed Bridge (bridge_3d) ----------------
+# Rotate approach ramps around their own origin BEFORE moving them into position
+_brg_deck = box(34, 10.2, 0.95, at=(18, -2, 4.2))
+_brg_rail_n = box(34, 0.45, 0.95, at=(18, 2.9, 5.0))
+_brg_rail_s = box(34, 0.45, 0.95, at=(18, -6.9, 5.0))
+_brg_ramp_w = box(10.5, 9.8, 0.95) | rot(0, -23, 0) | move(-3.2, -2, 2.15)
+_brg_ramp_e = box(10.5, 9.8, 0.95) | rot(0, 23, 0) | move(39.2, -2, 2.15)
+bridge_deck = _brg_deck
+  | add(_brg_rail_n) | add(_brg_rail_s)
+  | add(_brg_ramp_w) | add(_brg_ramp_e)
+  | mat("bridge_concrete", color=(0.74, 0.77, 0.82), roughness=0.72)
+  | group("bridges/road_flyover")
+
+bridge_piers = [
+  cyl(0.9, 6.2, segs=14, at=(7, -4.8, 1.0)),
+  cyl(0.9, 6.2, segs=14, at=(7, 0.8, 1.0)),
+  cyl(0.9, 6.2, segs=14, at=(29, -4.8, 1.0)),
+  cyl(0.9, 6.2, segs=14, at=(29, 0.8, 1.0)),
+]
+  | mat("bridge_pier", color=(0.58, 0.62, 0.68), roughness=0.8)
+  | group("bridges/road_flyover")
+
+# Signature cable-stayed A-frame pylon — rotate around own origin BEFORE moving!
+_pylon_l = box(1.2, 1.2, 19.5) | rot(-8, 0, 0) | move(18, 2.2, 10.2)
+_pylon_r = box(1.2, 1.2, 19.5) | rot(8, 0, 0) | move(18, -6.2, 10.2)
+_pylon_bar = box(1.3, 8.2, 1.05, at=(18, -2.0, 16.0))
+bridge_pylon = _pylon_l | add(_pylon_r) | add(_pylon_bar)
+  | mat("bridge_pylon_white", color=(0.94, 0.96, 0.98), metallic=0.2, roughness=0.35)
+  | group("bridges/road_flyover")
+
+bridge_cables = [
+  tube([(18, 1.1, 18.8), (6, 2.7, 4.9)], r=0.14),
+  tube([(18, 1.1, 18.8), (30, 2.7, 4.9)], r=0.14),
+  tube([(18, -5.1, 18.8), (6, -6.7, 4.9)], r=0.14),
+  tube([(18, -5.1, 18.8), (30, -6.7, 4.9)], r=0.14),
+  tube([(18, 1.1, 15.2), (11, 2.7, 4.9)], r=0.12),
+  tube([(18, 1.1, 15.2), (25, 2.7, 4.9)], r=0.12),
+  tube([(18, -5.1, 15.2), (11, -6.7, 4.9)], r=0.12),
+  tube([(18, -5.1, 15.2), (25, -6.7, 4.9)], r=0.12),
+]
+  | mat("bridge_cable_steel", color=(0.78, 0.84, 0.92), metallic=0.85, roughness=0.22)
+  | group("bridges/road_flyover")
+
+# ---------------- 3. Elevated Metro / RRTS Viaduct & Train (metro_bridge_3d) ----------------
+metro_viaduct = box(156, 5.2, 1.35, at=(0, 18, 8.1))
+  | mat("viaduct_concrete", color=(0.66, 0.72, 0.78), roughness=0.72)
+  | group("transit/metro_viaduct")
+
+_pier_proto = cyl(0.75, 9.8, segs=12, z0=-2.0) | add(box(2.2, 4.6, 0.9, at=(0, 0, 7.1)))
+  | mat("viaduct_pier", color=(0.56, 0.62, 0.68), roughness=0.78)
+metro_piers = inst(
+  _pier_proto,
+  at=[(-66, 18, 0), (-46, 18, 0), (-28, 18, 0), (-8, 18, 0), (10, 18, 0), (32, 18, 0), (50, 18, 0), (68, 18, 0)],
+  group="transit/metro_viaduct",
+  name="metro_pier"
+)
+
+rrts_train = box(20, 2.8, 3.0, at=(20, 18, 10.25))
+  | bevel(sharp, 0.25, segs=2)
+  | mat("rrts_train_livery", color=(0.06, 0.56, 0.92), metallic=0.35, roughness=0.28)
+  | group("transit/metro_viaduct")
+
+# ---------------- 4. Ground Railway Line & Steel Bridge ----------------
+rail_bed = box(156, 4.0, 0.62, at=(0, -28, 0.26))
+  | mat("rail_ballast", color=(0.48, 0.46, 0.44), roughness=0.95)
+  | group("transit/railway")
+
+_rail_truss_l = box(34, 0.55, 4.0, at=(17, -25.9, 2.4))
+_rail_truss_r = box(34, 0.55, 4.0, at=(17, -30.1, 2.4))
+_rail_top = box(34, 4.7, 0.48, at=(17, -28, 4.4))
+rail_bridge = _rail_truss_l | add(_rail_truss_r) | add(_rail_top)
+  | mat("rail_bridge_steel", color=(0.62, 0.20, 0.16), metallic=0.65, roughness=0.42)
+  | group("transit/railway")
+
+# ---------------- 5. Transit Stations ----------------
+# RRTS Station (Cyan Vaulted Canopy at X=-2, Y=18)
+rrts_stn_base = box(18, 8.2, 4.2, at=(-2, 18, 8.9))
+  | mat("rrts_stn_body", color=(0.90, 0.95, 0.99), roughness=0.35)
+  | group("transit/rrts_station")
+rrts_stn_canopy = box(20, 9.4, 1.3, at=(-2, 18, 11.6))
+  | bevel(top_rim, 0.45, segs=3)
+  | mat("rrts_canopy_cyan", color=(0.04, 0.65, 0.92), metallic=0.45, roughness=0.22)
+  | group("transit/rrts_station")
+
+# Metro Station (Royal Blue Canopy at X=62, Y=18)
+metro_stn_base = box(18, 7.6, 4.0, at=(62, 18, 8.8))
+  | mat("metro_stn_body", color=(0.92, 0.94, 0.97), roughness=0.38)
+  | group("transit/metro_station")
+metro_stn_roof = box(20, 8.8, 1.1, at=(62, 18, 11.35))
+  | bevel(top_rim, 0.35, segs=2)
+  | mat("metro_canopy_blue", color=(0.10, 0.45, 0.91), metallic=0.35, roughness=0.26)
+  | group("transit/metro_station")
+
+# Heritage Railway Station (Emerald Roof at X=63, Y=-28 — clear of road_ns_e!)
+train_stn_body = box(20, 9.0, 5.0, at=(63, -28, 2.5))
+  | mat("rail_stn_facade", color=(0.94, 0.90, 0.82), roughness=0.72)
+  | group("transit/train_station")
+train_stn_roof = box(22, 10.2, 1.35, at=(63, -28, 5.7))
+  | bevel(top_rim, 0.48, segs=2)
+  | mat("rail_stn_emerald", color=(0.06, 0.58, 0.42), metallic=0.2, roughness=0.45)
+  | group("transit/train_station")
+
+# ---------------- 6. Iconic Indian Heritage Landmarks ----------------
+# (A) India Gate (X=-46, Y=-2) — Triumphal Arch with real through-cut portal
+_ig_plinth = box(13.5, 9.0, 1.5, at=(0, 0, 0.75))
+_ig_body = box(11.0, 5.8, 17.0, at=(0, 0, 9.7))
+_ig_arch_hole = box(4.8, 8.5, 9.8, at=(0, 0, 5.8))
+_ig_arch_top = cyl(2.4, 8.5, segs=24, axis=y, at=(0, 0, 10.6))
+_ig_cornice = box(12.6, 7.2, 1.4, at=(0, 0, 18.6))
+_ig_crown = box(8.6, 4.8, 2.3, at=(0, 0, 20.4))
+india_gate = _ig_plinth
+  | add(_ig_body)
+  | cut(_ig_arch_hole)
+  | cut(_ig_arch_top)
+  | add(_ig_cornice)
+  | add(_ig_crown)
+  | move(-46, -2, 0.0)
+  | mat("india_gate_sandstone", color=(0.86, 0.68, 0.44), roughness=0.68)
+  | group("landmarks/india_gate")
+
+# (B) Taj Mahal (X=-64, Y=+42) — White Marble Plinth, Mausoleum, Onion Dome & 4 Minarets
+taj_plinth = box(18.5, 18.5, 2.2, at=(-64, 42, 1.1))
+  | mat("taj_marble_plinth", color=(0.94, 0.93, 0.90), roughness=0.35)
+  | group("landmarks/taj_mahal")
+taj_body = box(9.8, 9.8, 8.2, at=(-64, 42, 6.2))
+  | bevel(vertical, 1.4, segs=1)
+  | mat("taj_marble_body", color=(0.98, 0.97, 0.95), roughness=0.25)
+  | group("landmarks/taj_mahal")
+taj_dome = onion_dome(3.9, 6.8, 10.1, "taj_dome_marble", (0.99, 0.99, 0.97), segs=28)
+  | move(-64, 42, 0)
+  | group("landmarks/taj_mahal")
+_minaret_proto = cone(0.85, 0.55, 15.2, segs=14, z0=0)
+  | add(torus(0.76, 0.12, segs=14, rings=8) | move(0, 0, 5.2))
+  | add(torus(0.68, 0.12, segs=14, rings=8) | move(0, 0, 10.2))
+  | add(sphere(0.58, segs=12, at=(0, 0, 15.4)))
+  | mat("taj_minaret_marble", color=(0.97, 0.96, 0.94), roughness=0.28)
+taj_minarets = inst(
+  _minaret_proto,
+  at=[(-71.8, 34.2, 2.0), (-56.2, 34.2, 2.0), (-71.8, 49.8, 2.0), (-56.2, 49.8, 2.0)],
+  group="landmarks/taj_mahal",
+  name="taj_minaret"
+)
+
+# (C) Red Fort / Lal Quila (X=-37, Y=+42) — clear between Taj (-54.75) and road_ns_w (-22.1)
+_rf_base = box(22, 15, 8.2, at=(0, 0, 4.1))
+_rf_gate = box(4.8, 17.0, 5.0, at=(0, 0, 2.5))
+_rf_towers = [
+  cyl(2.3, 12.2, segs=16, at=(-10.8, -7.2, 6.1)),
+  cyl(2.3, 12.2, segs=16, at=(10.8, -7.2, 6.1)),
+  cyl(2.3, 12.2, segs=16, at=(-10.8, 7.2, 6.1)),
+  cyl(2.3, 12.2, segs=16, at=(10.8, 7.2, 6.1)),
+]
+red_fort_walls = _rf_base
+  | cut(_rf_gate)
+  | add(_rf_towers)
+  | move(-37, 42, 0.0)
+  | mat("red_fort_sandstone", color=(0.72, 0.25, 0.18), roughness=0.76)
+  | group("landmarks/red_fort")
+
+red_fort_domes = [
+  onion_dome(1.9, 3.2, 11.9, "red_fort_marble", (0.95, 0.94, 0.91)) | move(-47.8, 34.8, 0),
+  onion_dome(1.9, 3.2, 11.9, "red_fort_marble", (0.95, 0.94, 0.91)) | move(-26.2, 34.8, 0),
+]
+  | group("landmarks/red_fort")
+
+# (D) Purana Qila / Old Fort (X=-1, Y=+42) — beside Yamuna River, clear of road_ns_w (-13.9)!
+_pq_base = box(18, 14, 7.6, at=(0, 0, 3.8))
+_pq_gate = box(4.4, 16.0, 4.8, at=(0, 0, 2.4))
+_pq_bastions = [
+  cyl(2.1, 10.6, segs=12, at=(-8.8, -6.8, 5.3)),
+  cyl(2.1, 10.6, segs=12, at=(8.8, -6.8, 5.3)),
+  cyl(2.1, 10.6, segs=12, at=(-8.8, 6.8, 5.3)),
+  cyl(2.1, 10.6, segs=12, at=(8.8, 6.8, 5.3)),
+]
+purana_qila = _pq_base
+  | cut(_pq_gate)
+  | add(_pq_bastions)
+  | move(-1, 42, 0.0)
+  | mat("purana_qila_stone", color=(0.64, 0.44, 0.30), roughness=0.82)
+  | group("landmarks/purana_qila")
+
+# (E) Qutub Minar (X=-68, Y=+12) — Tapered Victory Tower with balconies
+qutub_minar = cone(3.2, 1.25, 31.0, segs=20, z0=0)
+  | add(torus(2.85, 0.34, segs=20, rings=8) | move(0, 0, 8.0))
+  | add(torus(2.45, 0.30, segs=20, rings=8) | move(0, 0, 14.5))
+  | add(torus(2.05, 0.28, segs=20, rings=8) | move(0, 0, 20.5))
+  | add(torus(1.68, 0.25, segs=20, rings=8) | move(0, 0, 25.8))
+  | move(-68, 12, 0.0)
+  | mat("qutub_sandstone", color=(0.76, 0.38, 0.24), roughness=0.72)
+  | group("landmarks/qutub_minar")
+
+# (F) Akshardham-Style Temple (X=-52, Y=-44)
+_tm_plinth = box(20, 18, 2.2, at=(0, 0, 1.1))
+_tm_hall = box(14, 12, 5.2, at=(0, 0, 4.6))
+_tm_spire_main = cone(4.6, 0.35, 13.5, segs=8, z0=6.9)
+_tm_spire_l = cone(2.8, 0.25, 8.2, segs=8, z0=6.9) | move(-4.8, 0, 0)
+_tm_spire_r = cone(2.8, 0.25, 8.2, segs=8, z0=6.9) | move(4.8, 0, 0)
+akshardham_temple = _tm_plinth
+  | add(_tm_hall) | add(_tm_spire_main) | add(_tm_spire_l) | add(_tm_spire_r)
+  | move(-52, -44, 0.0)
+  | mat("temple_pink_sandstone", color=(0.90, 0.62, 0.48), roughness=0.66)
+  | group("landmarks/akshardham")
+
+# (G) Jama Masjid (X=-2, Y=-44) — clear between road_ns_w (-13.9) and Yamuna (+8)!
+jm_base = box(18, 14, 5.2, at=(-2, -44, 2.6))
+  | add(cyl(1.0, 13.0, segs=12, at=(-9.8, -37.2, 6.5)))
+  | add(cyl(1.0, 13.0, segs=12, at=(5.8, -37.2, 6.5)))
+  | mat("jama_red_stone", color=(0.74, 0.28, 0.22), roughness=0.72)
+  | group("landmarks/jama_masjid")
+jm_domes = [
+  onion_dome(3.1, 5.2, 5.0, "jama_dome_marble", (0.96, 0.96, 0.94)) | move(-2, -44, 0),
+  onion_dome(2.0, 3.4, 5.0, "jama_dome_marble", (0.96, 0.96, 0.94)) | move(-7.2, -44, 0),
+  onion_dome(2.0, 3.4, 5.0, "jama_dome_marble", (0.96, 0.96, 0.94)) | move(3.2, -44, 0),
+]
+  | group("landmarks/jama_masjid")
+
+# ---------------- 7. Corporate Towers, Mall, Apartments & School ----------------
+# Corporate Glass IT Towers Cluster (East of road_ns_e = 50.1)
+corp_t1 = box(10.5, 10.5, 36.0, at=(60, 44, 18.0))
+  | bevel(vertical, 0.6, segs=1)
+  | mat("corp_glass_cyan", color=(0.14, 0.46, 0.78), metallic=0.78, roughness=0.14)
+  | group("city/corporate")
+corp_t1_crown = box(11.1, 11.1, 1.2, at=(60, 44, 36.2))
+  | mat("corp_crown_glow", color=(0.16, 0.84, 0.98), emissive=(0.12, 0.78, 0.98), emissive_strength=1.4)
+  | group("city/corporate")
+corp_t2 = box(9.0, 10.0, 27.0, at=(72, 34, 13.5))
+  | mat("corp_glass_deep", color=(0.18, 0.36, 0.64), metallic=0.80, roughness=0.16)
+  | group("city/corporate")
+corp_t3 = box(8.5, 8.5, 21.0, at=(36, 46, 10.5))
+  | mat("corp_glass_sky", color=(0.24, 0.56, 0.82), metallic=0.72, roughness=0.18)
+  | group("city/corporate")
+
+# Shopping Mall (Terracotta & Gold Atrium at X=64, Y=-2 — clear of road_ns_e!)
+mall_body = box(18, 12, 9.6, at=(64, -2, 4.8))
+  | bevel(top_rim, 0.4, segs=2)
+  | mat("mall_terracotta", color=(0.94, 0.64, 0.44), roughness=0.48)
+  | group("city/mall")
+mall_skylight = box(11, 5.5, 2.2, at=(64, -2, 10.5))
+  | bevel(top_rim, 1.1, segs=3)
+  | mat("mall_skylight_glass", color=(0.56, 0.88, 0.98), roughness=0.08, transmission=0.68, ior=1.45, alpha=0.85)
+  | group("city/mall")
+
+# Residential Apartments
+apt_1 = box(10, 8, 18.0, at=(64, -14, 9.0))
+  | mat("apt_cream_a", color=(0.88, 0.84, 0.78), roughness=0.72)
+  | group("city/apartments")
+apt_2 = box(8.5, 8.5, 14.5, at=(36, 32, 7.25))
+  | mat("apt_cream_b", color=(0.84, 0.78, 0.72), roughness=0.74)
+  | group("city/apartments")
+
+# School Campus (Academic U-Wing + Full Indigo Roof at X=64, Y=-47)
+_sc_wing_a = box(18, 5.5, 6.2, at=(0, -3.5, 3.1))
+_sc_wing_b = box(5.5, 11.0, 6.2, at=(-6.25, 1.5, 3.1))
+_sc_wing_c = box(5.5, 11.0, 6.2, at=(6.25, 1.5, 3.1))
+school_walls = _sc_wing_a | add(_sc_wing_b) | add(_sc_wing_c)
+  | move(64, -47, 0.0)
+  | mat("school_cream_brick", color=(0.95, 0.89, 0.80), roughness=0.75)
+  | group("city/school")
+
+_sr_a = box(18.8, 6.3, 1.0, at=(0, -3.5, 6.7))
+_sr_b = box(6.3, 11.8, 1.0, at=(-6.25, 1.5, 6.7))
+_sr_c = box(6.3, 11.8, 1.0, at=(6.25, 1.5, 6.7))
+school_roof = _sr_a | add(_sr_b) | add(_sr_c)
+  | move(64, -47, 0.0)
+  | mat("school_indigo_roof", color=(0.31, 0.28, 0.88), roughness=0.5)
+  | group("city/school")
+
+# ---------------- 8. Parks, Natural Hill & Instanced 3D Trees ----------------
+park_west = box(22, 14, 0.45, at=(-38, 18, 0.22))
+  | mat("park_lawn_west", color=(0.28, 0.72, 0.36), roughness=0.88)
+  | group("nature/parks")
+park_east = box(13, 12, 0.45, at=(34.5, -15, 0.22))
+  | mat("park_lawn_east", color=(0.26, 0.68, 0.34), roughness=0.88)
+  | group("nature/parks")
+
+# Compact stepped natural hill ridge between road_ew_w and rail_bed
+natural_hill = cone(9.2, 4.0, 4.8, segs=16, z0=0)
+  | add(cone(5.0, 1.0, 3.8, segs=14, z0=4.2))
+  | move(-67, -15, 0.0)
+  | mat("hill_ridge_green", color=(0.48, 0.64, 0.36), roughness=0.92)
+  | group("nature/hills")
+
+park_trees = inst(
+  _tree_proto,
+  at=[
+    (-45, 22, 0.35), (-39, 14, 0.35), (-32, 21, 0.35), (-34, 14, 0.35),
+    (31, -12, 0.35), (38, -12, 0.35), (32, -18, 0.35), (38, -18, 0.35),
+    (-67, -11, 4.2), (-63, -18, 2.5), (-71, -18, 2.3)
+  ],
+  group="nature/trees",
+  name="park_tree"
+)

@@ -173,7 +173,10 @@ class OsmOverpassService {
 
   static final Map<String, Future<Map<String, dynamic>?>> _inFlightQueries = {};
   static final Map<String, DateTime> _endpointCooldownUntil = {};
-  static const int _maxConcurrentQueries = 2;
+  static final List<({double s, double w, double n, double e, double zoom, OsmViewportSignalsSnapshot snapshot})>
+      _signalEnvelopeCache = [];
+  static final Map<String, List<Building3DFootprint>> _priorityTerrainCache = {};
+  static const int _maxConcurrentQueries = 6;
   static int _activeQueries = 0;
   static int _endpointCursor = 0;
   static final List<Completer<void>> _queryWaiters = [];
@@ -181,8 +184,10 @@ class OsmOverpassService {
   @visibleForTesting
   static void resetCachesForTesting() {
     _buildingCache.clear();
+    _priorityTerrainCache.clear();
     _transitNetworkCache.clear();
     _viewportSignalCache.clear();
+    _signalEnvelopeCache.clear();
     _districtSignalCache.clear();
     _viewportSafetyCache.clear();
     _viewportTrafficCache.clear();
@@ -194,11 +199,12 @@ class OsmOverpassService {
   }
 
   /// Executes an Overpass QL query with in-flight deduplication, concurrency throttling,
-  /// and rate-limit cooldown rotation so mirrors don't reject bursts with HTTP 429.
+  /// optional hedged mirror racing, and rate-limit cooldown rotation so mirrors don't reject bursts.
   static Future<Map<String, dynamic>?> _queryOverpass(
     String ql, {
     bool Function()? isCancelled,
     Duration timeout = const Duration(seconds: 7),
+    bool fastRace = false,
   }) {
     if (isCancelled?.call() == true) return Future.value(null);
     final existing = _inFlightQueries[ql];
@@ -208,6 +214,7 @@ class OsmOverpassService {
       ql,
       isCancelled: isCancelled,
       timeout: timeout,
+      fastRace: fastRace,
     ).whenComplete(() {
       _inFlightQueries.remove(ql);
     });
@@ -215,10 +222,38 @@ class OsmOverpassService {
     return future;
   }
 
+  static Future<Map<String, dynamic>?> _querySingleEndpoint(
+    String endpoint,
+    Uri uri,
+    Duration timeout,
+    bool Function()? isCancelled,
+  ) async {
+    if (isCancelled?.call() == true) return null;
+    try {
+      final res = await _client
+          .get(uri, headers: const {'User-Agent': 'HyperMaps/3.0'})
+          .timeout(timeout);
+      if (isCancelled?.call() == true) return null;
+      if (res.statusCode == 200 && res.body.trimLeft().startsWith('{')) {
+        _endpointCooldownUntil.remove(endpoint);
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+      if (res.statusCode == 429 || res.statusCode >= 500) {
+        _endpointCooldownUntil[endpoint] =
+            DateTime.now().add(const Duration(seconds: 20));
+      }
+    } catch (_) {
+      _endpointCooldownUntil[endpoint] =
+          DateTime.now().add(const Duration(seconds: 12));
+    }
+    return null;
+  }
+
   static Future<Map<String, dynamic>?> _runThrottledOverpass(
     String ql, {
     bool Function()? isCancelled,
     Duration timeout = const Duration(seconds: 7),
+    bool fastRace = false,
   }) async {
     if (isCancelled?.call() == true) return null;
     if (_activeQueries >= _maxConcurrentQueries) {
@@ -256,26 +291,96 @@ class OsmOverpassService {
                   .first,
             ];
 
+      if (fastRace && candidates.length >= 2) {
+        final winner = Completer<Map<String, dynamic>?>();
+        Timer? hedgeTimer;
+        var cancelled = false;
+        var startedSecond = false;
+        int remaining = 1;
+
+        void finish(Map<String, dynamic>? result) {
+          if (!winner.isCompleted) {
+            hedgeTimer?.cancel();
+            winner.complete(result);
+          }
+        }
+
+        bool isDoneOrCancelled() =>
+            cancelled || winner.isCompleted || (isCancelled?.call() == true);
+
+        late void Function(String ep, bool isPrimary) launchCandidate;
+        launchCandidate = (String ep, bool isPrimary) {
+          final uri = Uri.parse('$ep?data=$encoded');
+          _querySingleEndpoint(ep, uri, timeout, isDoneOrCancelled).then((data) {
+            if (winner.isCompleted) return;
+            if (isCancelled?.call() == true) {
+              finish(null);
+              return;
+            }
+            if (data != null) {
+              finish(data);
+              return;
+            }
+            remaining--;
+            // If primary failed fast before 700ms hedge fired, immediately launch backup!
+            if (isPrimary && !startedSecond && !cancelled) {
+              startedSecond = true;
+              hedgeTimer?.cancel();
+              remaining++;
+              launchCandidate(candidates[1], false);
+              return;
+            }
+            if (remaining <= 0) {
+              finish(null);
+            }
+          });
+        };
+
+        launchCandidate(candidates[0], true);
+        hedgeTimer = Timer(const Duration(milliseconds: 350), () {
+          if (winner.isCompleted) return;
+          if (cancelled || (isCancelled?.call() == true)) {
+            finish(null);
+            return;
+          }
+          if (!startedSecond) {
+            startedSecond = true;
+            remaining++;
+            launchCandidate(candidates[1], false);
+          }
+        });
+
+        final raced = await winner.future;
+        cancelled = true;
+        hedgeTimer.cancel();
+        if (raced != null || isCancelled?.call() == true) {
+          return raced;
+        }
+        // Fallback to any remaining mirror if hedged pair failed
+        for (int i = 2; i < candidates.length; i++) {
+          if (isCancelled?.call() == true) return null;
+          final uri = Uri.parse('${candidates[i]}?data=$encoded');
+          final res = await _querySingleEndpoint(
+            candidates[i],
+            uri,
+            timeout,
+            isCancelled,
+          );
+          if (res != null) return res;
+        }
+        return null;
+      }
+
       for (final endpoint in candidates) {
         if (isCancelled?.call() == true) return null;
-        try {
-          final uri = Uri.parse('$endpoint?data=$encoded');
-          final res = await _client
-              .get(uri, headers: const {'User-Agent': 'HyperMaps/3.0'})
-              .timeout(timeout);
-          if (isCancelled?.call() == true) return null;
-          if (res.statusCode == 200 && res.body.trimLeft().startsWith('{')) {
-            _endpointCooldownUntil.remove(endpoint);
-            return jsonDecode(res.body) as Map<String, dynamic>;
-          }
-          if (res.statusCode == 429 || res.statusCode >= 500) {
-            _endpointCooldownUntil[endpoint] =
-                DateTime.now().add(const Duration(seconds: 20));
-          }
-        } catch (_) {
-          _endpointCooldownUntil[endpoint] =
-              DateTime.now().add(const Duration(seconds: 12));
-        }
+        final uri = Uri.parse('$endpoint?data=$encoded');
+        final data = await _querySingleEndpoint(
+          endpoint,
+          uri,
+          timeout,
+          isCancelled,
+        );
+        if (data != null) return data;
       }
       return null;
     } finally {
@@ -1416,68 +1521,81 @@ class OsmOverpassService {
 
   static final Map<String, OsmViewportSignalsSnapshot> _districtSignalCache = {};
 
-  /// Fetches REAL OSM traffic signals across the visible swipe/scroll viewport strictly belonging
-  /// to major drivable road ways & intersections, snapped onto road GeoJSON polylines.
+  /// Fetches REAL OSM traffic signals across the visible swipe/scroll viewport (silently
+  /// pre-buffering a wider perimeter for zero-lag panning) strictly belonging to major drivable
+  /// road ways & intersections, snapped onto road GeoJSON polylines.
   static Future<OsmViewportSignalsSnapshot> fetchViewportSignalsWithRoads(
     LatLng center, {
     double? zoom,
     double? radiusDeg,
     SpatialBounds? bounds,
     bool forceRefresh = false,
+    bool Function()? isCancelled,
   }) async {
     final effectiveRadius = radiusDeg ??
         (zoom != null ? signalFetchRadiusForZoom(zoom) : 0.055);
 
+    double reqS = center.latitude - effectiveRadius * 0.65;
+    double reqN = center.latitude + effectiveRadius * 0.65;
+    double reqW = center.longitude - effectiveRadius * 0.65;
+    double reqE = center.longitude + effectiveRadius * 0.65;
+
+    // Fetch a 1.6x padded perimeter silently in the background so nearby scroll movements hit cache instantly.
     double s = center.latitude - effectiveRadius;
     double n = center.latitude + effectiveRadius;
     double w = center.longitude - effectiveRadius;
     double e = center.longitude + effectiveRadius;
 
     if (bounds != null) {
+      reqS = bounds.swLat;
+      reqN = bounds.neLat;
+      reqW = bounds.swLng;
+      reqE = bounds.neLng;
       final rawLatSpan = (bounds.neLat - bounds.swLat).abs();
       final rawLonSpan = (bounds.neLng - bounds.swLng).abs();
-      final halfLat = min(0.32, max(effectiveRadius, rawLatSpan * 0.65));
-      final halfLon = min(0.36, max(effectiveRadius, rawLonSpan * 0.65));
+      final halfLat = min(0.30, max(effectiveRadius, rawLatSpan * 0.80));
+      final halfLon = min(0.34, max(effectiveRadius, rawLonSpan * 0.80));
       s = center.latitude - halfLat;
       n = center.latitude + halfLat;
       w = center.longitude - halfLon;
       e = center.longitude + halfLon;
     }
 
+    final now = DateTime.now();
     final radiusBucket = (effectiveRadius * 100).round();
     final key =
         '${(center.latitude * 40).round()}_${(center.longitude * 40).round()}_r$radiusBucket';
-    if (!forceRefresh && _viewportSignalCache.containsKey(key)) {
-      final cached = _viewportSignalCache[key]!;
-      if (DateTime.now().difference(cached.fetchedAt).inSeconds < 90) {
-        final nowEpochSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-        final syncedSignals = cached.signals
-            .map((sig) => resyncSignalToEpoch(sig, nowEpochSec))
-            .toList();
-        return OsmViewportSignalsSnapshot(
-          signals: syncedSignals,
-          roadPolylines: cached.roadPolylines,
-          geoJsonFeatureCollection: buildSignalsGeoJsonFeatureCollection(
+
+    final effectiveZoom = zoom ?? 15.0;
+
+    // 1. Spatial envelope hit (0ms when panning inside an already-buffered perimeter at compatible zoom)
+    if (!forceRefresh) {
+      for (int i = _signalEnvelopeCache.length - 1; i >= 0; i--) {
+        final env = _signalEnvelopeCache[i];
+        if (now.difference(env.snapshot.fetchedAt).inSeconds < 180 &&
+            (env.zoom - effectiveZoom).abs() <= 1.25 &&
+            env.s <= reqS &&
+            env.n >= reqN &&
+            env.w <= reqW &&
+            env.e >= reqE) {
+          final nowEpochSec = now.millisecondsSinceEpoch ~/ 1000;
+          final syncedSignals = env.snapshot.signals
+              .map((sig) => resyncSignalToEpoch(sig, nowEpochSec))
+              .toList();
+          return OsmViewportSignalsSnapshot(
             signals: syncedSignals,
-            roadPolylines: cached.roadPolylines,
-          ),
-          fetchedAt: DateTime.now(),
-          fetchSucceeded: cached.fetchSucceeded,
-        );
+            roadPolylines: env.snapshot.roadPolylines,
+            geoJsonFeatureCollection: env.snapshot.geoJsonFeatureCollection,
+            fetchedAt: now,
+            fetchSucceeded: env.snapshot.fetchSucceeded,
+          );
+        }
       }
     }
 
-    final ql = '[out:json][timeout:12];'
-        'node["highway"="traffic_signals"]($s,$w,$n,$e)->.sigs;'
-        'way(bn.sigs)["highway"~"$_majorSignalHighwayRegex"]->.sigRoads;'
-        '.sigs out body 1200;'
-        '.sigRoads out geom 1400;';
-
-    final json = await _queryOverpass(ql, timeout: const Duration(seconds: 12));
-    final now = DateTime.now();
-    if (json == null) {
-      if (_viewportSignalCache.containsKey(key)) {
-        final cached = _viewportSignalCache[key]!;
+    if (!forceRefresh && _viewportSignalCache.containsKey(key)) {
+      final cached = _viewportSignalCache[key]!;
+      if (now.difference(cached.fetchedAt).inSeconds < 180) {
         final nowEpochSec = now.millisecondsSinceEpoch ~/ 1000;
         final syncedSignals = cached.signals
             .map((sig) => resyncSignalToEpoch(sig, nowEpochSec))
@@ -1485,10 +1603,37 @@ class OsmOverpassService {
         return OsmViewportSignalsSnapshot(
           signals: syncedSignals,
           roadPolylines: cached.roadPolylines,
-          geoJsonFeatureCollection: buildSignalsGeoJsonFeatureCollection(
-            signals: syncedSignals,
-            roadPolylines: cached.roadPolylines,
-          ),
+          geoJsonFeatureCollection: cached.geoJsonFeatureCollection,
+          fetchedAt: now,
+          fetchSucceeded: cached.fetchSucceeded,
+        );
+      }
+    }
+
+    final ql = '[out:json][timeout:6];'
+        'node["highway"="traffic_signals"]($s,$w,$n,$e)->.sigs;'
+        'way(bn.sigs)["highway"~"$_majorSignalHighwayRegex"]->.sigRoads;'
+        '.sigs out body 750;'
+        '.sigRoads out geom 950;';
+
+    final json = await _queryOverpass(
+      ql,
+      isCancelled: isCancelled,
+      timeout: const Duration(seconds: 7),
+      fastRace: true,
+    );
+    final fetchedNow = DateTime.now();
+    if (json == null) {
+      if (_viewportSignalCache.containsKey(key)) {
+        final cached = _viewportSignalCache[key]!;
+        final nowEpochSec = fetchedNow.millisecondsSinceEpoch ~/ 1000;
+        final syncedSignals = cached.signals
+            .map((sig) => resyncSignalToEpoch(sig, nowEpochSec))
+            .toList();
+        return OsmViewportSignalsSnapshot(
+          signals: syncedSignals,
+          roadPolylines: cached.roadPolylines,
+          geoJsonFeatureCollection: cached.geoJsonFeatureCollection,
           fetchedAt: cached.fetchedAt,
           fetchSucceeded: cached.fetchSucceeded,
         );
@@ -1497,20 +1642,32 @@ class OsmOverpassService {
         signals: const [],
         roadPolylines: const [],
         geoJsonFeatureCollection: const {'type': 'FeatureCollection', 'features': []},
-        fetchedAt: now,
+        fetchedAt: fetchedNow,
         fetchSucceeded: false,
       );
     }
 
     final snapshot = _parseSignalsSnapshotFromElements(
       elements: (json['elements'] as List<dynamic>? ?? []),
-      now: now,
+      now: fetchedNow,
     );
 
-    if (_viewportSignalCache.length > 45) {
+    if (_viewportSignalCache.length > 55) {
       _viewportSignalCache.remove(_viewportSignalCache.keys.first);
     }
     _viewportSignalCache[key] = snapshot;
+
+    _signalEnvelopeCache.add((
+      s: s,
+      w: w,
+      n: n,
+      e: e,
+      zoom: effectiveZoom,
+      snapshot: snapshot,
+    ));
+    if (_signalEnvelopeCache.length > 24) {
+      _signalEnvelopeCache.removeAt(0);
+    }
     return snapshot;
   }
 
@@ -2139,22 +2296,21 @@ class OsmOverpassService {
       ql =
           '[out:json][timeout:6];nwr${pureCategory.filter}(around:${pureCategory.radius},$lat,$lon);out center 25;';
     } else {
-      // Pick the most distinctive token for fast Overpass indexing so multi-word queries
-      // like "TCS Sector 62 Noida" or "Unknown cafe Bamheta" or "Gali No 3 Girdharpur" match reliably!
-      const stopWords = {
-        'the', 'and', 'for', 'near', 'road', 'rd', 'street', 'st', 'lane', 'gali',
-        'marg', 'avenue', 'ave', 'block', 'phase', 'sector', 'plot', 'house',
-        'cafe', 'coffee', 'restaurant', 'hotel', 'hospital', 'clinic', 'mall',
-        'office', 'company', 'pvt', 'ltd', 'limited', 'inc', 'store', 'shop',
-        'outlet', 'branch', 'india', 'new', 'nagar', 'vihar', 'colony', 'enclave',
+      // Pick the most distinctive non-filler token for fast Overpass indexing so multi-word
+      // queries (e.g. "Gaur City Mall", "TCS Sector 62 Noida", "Gali No 3 Girdharpur") hit reliably.
+      const fillerWords = {
+        'the', 'and', 'for', 'near', 'nearby', 'in', 'at', 'of', 'to', 'india',
+        'road', 'rd', 'street', 'st', 'lane', 'marg', 'avenue', 'ave',
       };
-      final distinctiveTokens = tokens.where((t) => !stopWords.contains(t)).toList()
+      final alphaTokens = tokens
+          .where((t) => !fillerWords.contains(t) && !RegExp(r'^\d+$').hasMatch(t))
+          .toList()
         ..sort((a, b) => b.length.compareTo(a.length));
-      final anchorToken = distinctiveTokens.isNotEmpty
-          ? distinctiveTokens.first
-          : (tokens.isNotEmpty
-              ? (List<String>.from(tokens)..sort((a, b) => b.length.compareTo(a.length))).first
-              : cleanTerm);
+      final fallbackTokens = List<String>.from(tokens)
+        ..sort((a, b) => b.length.compareTo(a.length));
+      final anchorToken = alphaTokens.isNotEmpty
+          ? alphaTokens.first
+          : (fallbackTokens.isNotEmpty ? fallbackTokens.first : cleanTerm);
 
       // Escape regex metacharacters safely for Overpass POSIX ERE
       final safeAnchor = anchorToken
@@ -2184,7 +2340,7 @@ class OsmOverpassService {
       }
     }
 
-    final json = await _queryOverpass(ql);
+    final json = await _queryOverpass(ql, fastRace: true);
     if (json == null) return const [];
 
     final elements = (json['elements'] as List<dynamic>? ?? []);
@@ -2242,17 +2398,24 @@ class OsmOverpassService {
           '$title ${tags['brand'] ?? ''} ${tags['operator'] ?? ''} ${fullAddr ?? ''} $catLabel'
               .toLowerCase();
 
-      // Score multi-token relevance so multi-word queries prioritize exact matches
+      // Strict multi-token verification so single generic word collisions cannot pollute results
       int tokenMatches = 0;
       for (final tok in tokens) {
         if (searchable.contains(tok)) tokenMatches++;
       }
-      if (pureCategory == null && tokens.length > 1 && tokenMatches == 0) {
+      final titleLower = title.toLowerCase();
+      if (pureCategory == null && tokens.length >= 2) {
+        final requiredHits = max(2, (tokens.length * 0.7).ceil());
+        if (!titleLower.contains(cleanTerm) && tokenMatches < requiredHits) {
+          continue;
+        }
+      } else if (pureCategory == null && tokens.length == 1 && tokenMatches == 0) {
         continue;
       }
 
       scored.add((
-        score: tokenMatches * 10 + (title.toLowerCase().contains(cleanTerm) ? 25 : 0),
+        score: tokenMatches * 14 +
+            (titleLower == cleanTerm ? 45 : (titleLower.contains(cleanTerm) ? 25 : 0)),
         item: {
           'id': 'OSM_KW_${el['id']}',
           'title': title.isNotEmpty ? title : defaultLabel,
@@ -2282,53 +2445,1047 @@ class OsmOverpassService {
     return 0.028;
   }
 
-  /// Fetches REAL OSM 3D building footprints across the entire visible map viewport
-  /// with explicit [fetchSucceeded] status.
-  static Future<OsmViewportBuildingsSnapshot> fetch3DBuildingsSnapshot(
+  static Color? _parseOsmColor(dynamic raw) {
+    final s = raw?.toString().trim().toLowerCase() ?? '';
+    if (s.isEmpty) return null;
+    if (s.startsWith('#')) {
+      final hex = s.substring(1);
+      if (hex.length == 6) {
+        final v = int.tryParse(hex, radix: 16);
+        if (v != null) return Color(0xFF000000 | v);
+      } else if (hex.length == 3) {
+        final expanded = hex.split('').map((c) => '$c$c').join();
+        final v = int.tryParse(expanded, radix: 16);
+        if (v != null) return Color(0xFF000000 | v);
+      }
+    }
+    switch (s) {
+      case 'white':
+      case 'ivory':
+        return const Color(0xFFF1F5F9);
+      case 'cream':
+      case 'beige':
+      case 'sand':
+        return const Color(0xFFE7D8BE);
+      case 'grey':
+      case 'gray':
+      case 'lightgrey':
+      case 'lightgray':
+        return const Color(0xFF94A3B8);
+      case 'darkgrey':
+      case 'darkgray':
+      case 'charcoal':
+        return const Color(0xFF475569);
+      case 'silver':
+        return const Color(0xFFCBD5E1);
+      case 'red':
+      case 'brick':
+      case 'terracotta':
+      case 'maroon':
+        return const Color(0xFFB45346);
+      case 'brown':
+      case 'tan':
+        return const Color(0xFF8D6E63);
+      case 'yellow':
+      case 'ochre':
+      case 'gold':
+        return const Color(0xFFD9B25F);
+      case 'orange':
+        return const Color(0xFFD97745);
+      case 'blue':
+      case 'skyblue':
+      case 'glass':
+        return const Color(0xFF5B8DB8);
+      case 'darkblue':
+      case 'navy':
+        return const Color(0xFF1E3A5F);
+      case 'green':
+      case 'olive':
+        return const Color(0xFF4B7F62);
+      case 'black':
+        return const Color(0xFF1E293B);
+      default:
+        return null;
+    }
+  }
+
+  static List<LatLng> _buildStationCanopyPolygon(
     LatLng center, {
-    double? zoom,
-    SpatialBounds? bounds,
-    double? spanDeg,
-    bool forceRefresh = false,
-  }) async {
-    final effectiveSpan =
-        spanDeg ?? (zoom != null ? buildingFetchSpanForZoom(zoom) : 0.018);
+    double halfLengthMeters = 36.0,
+    double halfWidthMeters = 11.0,
+  }) {
+    final dLat = halfWidthMeters / 111320.0;
+    final cosLat = max(0.2, cos(center.latitude * pi / 180.0));
+    final dLon = halfLengthMeters / (111320.0 * cosLat);
+    return [
+      LatLng(center.latitude - dLat, center.longitude - dLon),
+      LatLng(center.latitude - dLat, center.longitude + dLon),
+      LatLng(center.latitude + dLat, center.longitude + dLon),
+      LatLng(center.latitude + dLat, center.longitude - dLon),
+    ];
+  }
 
-    double s = center.latitude - effectiveSpan;
-    double n = center.latitude + effectiveSpan;
-    double w = center.longitude - effectiveSpan;
-    double e = center.longitude + effectiveSpan;
+  static List<LatLng> _buildRibbonPolygon(
+    List<LatLng> centerline, {
+    required double halfWidthMeters,
+  }) {
+    if (centerline.length < 2) return const [];
+    // Subsample long river/bridge centerlines to keep polygon lightweight
+    final List<LatLng> sampled = centerline.length <= 24
+        ? centerline
+        : [
+            for (int i = 0; i < centerline.length; i += max(1, centerline.length ~/ 20))
+              centerline[i],
+            if (centerline.last != centerline[(centerline.length - 1) - ((centerline.length - 1) % max(1, centerline.length ~/ 20))])
+              centerline.last,
+          ];
+    if (sampled.length < 2) return const [];
+    final cosLat = max(0.2, cos(sampled.first.latitude * pi / 180.0));
+    final dLatScale = halfWidthMeters / 111320.0;
+    final dLonScale = halfWidthMeters / (111320.0 * cosLat);
+    final List<LatLng> left = [];
+    final List<LatLng> right = [];
+    for (int i = 0; i < sampled.length; i++) {
+      final p0 = sampled[max(0, i - 1)];
+      final p1 = sampled[min(sampled.length - 1, i + 1)];
+      final dy = (p1.latitude - p0.latitude);
+      final dx = (p1.longitude - p0.longitude) * cosLat;
+      final len = sqrt(dx * dx + dy * dy);
+      if (len < 1e-8) continue;
+      final nx = -dy / len;
+      final ny = dx / len;
+      final pt = sampled[i];
+      left.add(LatLng(pt.latitude + ny * dLatScale, pt.longitude + nx * dLonScale));
+      right.add(LatLng(pt.latitude - ny * dLatScale, pt.longitude - nx * dLonScale));
+    }
+    if (left.length < 2 || right.length < 2) return const [];
+    return [...left, ...right.reversed];
+  }
 
-    if (bounds != null) {
-      final rawLatSpan = (bounds.neLat - bounds.swLat).abs();
-      final rawLonSpan = (bounds.neLng - bounds.swLng).abs();
-      final halfLat = min(0.036, max(effectiveSpan, rawLatSpan * 0.58));
-      final halfLon = min(0.042, max(effectiveSpan, rawLonSpan * 0.58));
-      s = center.latitude - halfLat;
-      n = center.latitude + halfLat;
-      w = center.longitude - halfLon;
-      e = center.longitude + halfLon;
+  static Building3DFootprint _makeFootprint({
+    required String id,
+    required List<LatLng> polygon,
+    required double heightMeters,
+    double minHeightMeters = 0.0,
+    String? name,
+    String? kind,
+    String? roofShape,
+    Color? wallColor,
+    Color? roofColor,
+    String? material,
+  }) {
+    double minLa = double.infinity, maxLa = -double.infinity;
+    double minLo = double.infinity, maxLo = -double.infinity;
+    for (final p in polygon) {
+      if (p.latitude < minLa) minLa = p.latitude;
+      if (p.latitude > maxLa) maxLa = p.latitude;
+      if (p.longitude < minLo) minLo = p.longitude;
+      if (p.longitude > maxLo) maxLo = p.longitude;
+    }
+    return Building3DFootprint(
+      id: id,
+      polygon: polygon,
+      heightMeters: heightMeters,
+      minHeightMeters: minHeightMeters,
+      name: name,
+      kind: kind,
+      roofShape: roofShape,
+      wallColor: wallColor,
+      roofColor: roofColor,
+      material: material,
+      minLat: minLa,
+      maxLat: maxLa,
+      minLon: minLo,
+      maxLon: maxLo,
+    );
+  }
+
+  static List<Building3DFootprint> _parseBuildingElements(
+    List<dynamic> elements,
+  ) {
+    final List<Building3DFootprint> buildings = [];
+    final List<LatLng> stationCenters = [];
+    final List<LatLng> landmarkCenters = [];
+    final List<Map<String, dynamic>> pointNodes = [];
+
+    for (final raw in elements) {
+      final el = raw as Map<String, dynamic>;
+      final elType = el['type']?.toString() ?? '';
+      if (elType == 'node') {
+        pointNodes.add(el);
+        continue;
+      }
+
+      List<LatLng> rawGeom = const [];
+      if (elType == 'way') {
+        rawGeom = _extractGeometryPolyline(el);
+      } else if (elType == 'relation') {
+        final members = el['members'] as List<dynamic>? ?? const [];
+        for (final mRaw in members) {
+          final m = mRaw as Map<String, dynamic>;
+          final role = (m['role'] ?? 'outer').toString().toLowerCase();
+          if (role.isNotEmpty && role != 'outer') continue;
+          final cand = _extractGeometryPolyline(m);
+          if (cand.length >= 3) {
+            rawGeom = cand;
+            break;
+          }
+        }
+      } else {
+        continue;
+      }
+      if (rawGeom.length < 2) continue;
+
+      final tags = (el['tags'] as Map<String, dynamic>?) ?? const {};
+      final rawBldg = (tags['building']?.toString() ??
+              tags['building:part']?.toString() ??
+              '')
+          .trim()
+          .toLowerCase();
+      final rawShop = (tags['shop'] ?? '').toString().trim().toLowerCase();
+      final rawAmenity = (tags['amenity'] ?? '').toString().trim().toLowerCase();
+      final rawOffice = (tags['office'] ?? '').toString().trim().toLowerCase();
+      final rawRailway = (tags['railway'] ?? '').toString().trim().toLowerCase();
+      final rawPt = (tags['public_transport'] ?? '').toString().trim().toLowerCase();
+      final rawLanduse = (tags['landuse'] ?? '').toString().trim().toLowerCase();
+      final rawLeisure = (tags['leisure'] ?? '').toString().trim().toLowerCase();
+      final rawNatural = (tags['natural'] ?? '').toString().trim().toLowerCase();
+      final rawWaterway = (tags['waterway'] ?? '').toString().trim().toLowerCase();
+      final rawManMade = (tags['man_made'] ?? '').toString().trim().toLowerCase();
+      final rawHistoric = (tags['historic'] ?? '').toString().trim().toLowerCase();
+      final rawTourism = (tags['tourism'] ?? '').toString().trim().toLowerCase();
+      final nameStr = tags['name']?.toString().trim();
+      final nameLower = (nameStr ?? '').toLowerCase();
+      final operatorLower = (tags['operator'] ?? tags['network'] ?? '').toString().toLowerCase();
+      final int elId = (el['id'] as num?)?.toInt() ?? 0;
+
+      // 1. Flyovers, Road Bridges, Rail Bridges, Metro Bridges & Railway Lines
+      final bool hasBridgeTag = tags['bridge'] != null && tags['bridge'] != 'no';
+      final String layerStr = (tags['layer'] ?? '').toString().trim();
+      final bool isElevatedLayer =
+          layerStr == '1' || layerStr == '2' || layerStr == '3' || layerStr == '4';
+      final bool isNotTunnel = (tags['tunnel'] ?? '').toString().toLowerCase() != 'yes';
+
+      if (rawBldg.isEmpty && isNotTunnel && (hasBridgeTag || rawManMade == 'bridge' || (tags['highway'] != null && isElevatedLayer))) {
+        final bool isMetroTrack = rawRailway == 'subway' ||
+            rawRailway == 'light_rail' ||
+            rawRailway == 'monorail' ||
+            rawRailway == 'tram';
+        final bool isMainRailTrack = rawRailway == 'rail';
+        final String bridgeKind = isMetroTrack
+            ? 'metro_bridge_3d'
+            : (isMainRailTrack ? 'rail_bridge_3d' : 'bridge_3d');
+        final poly = rawGeom.length >= 3 && rawGeom.first == rawGeom.last
+            ? rawGeom.sublist(0, rawGeom.length - 1)
+            : _buildRibbonPolygon(
+                rawGeom,
+                halfWidthMeters: isMetroTrack ? 4.8 : (isMainRailTrack ? 5.2 : 6.8),
+              );
+        if (poly.length >= 3) {
+          buildings.add(
+            _makeFootprint(
+              id: 'B_BRG_${el['id']}',
+              polygon: poly,
+              heightMeters: isMetroTrack ? 9.2 : (isMainRailTrack ? 8.8 : 8.4),
+              minHeightMeters: isMetroTrack ? 6.2 : 5.4,
+              name: nameStr ??
+                  (isMetroTrack
+                      ? 'Metro / RRTS Viaduct Bridge'
+                      : (isMainRailTrack ? 'Railway Bridge' : 'Flyover / Road Bridge')),
+              kind: bridgeKind,
+              roofShape: 'flat',
+            ),
+          );
+        }
+        continue;
+      }
+
+      if (rawBldg.isEmpty &&
+          isNotTunnel &&
+          (rawRailway == 'rail' ||
+              rawRailway == 'subway' ||
+              rawRailway == 'light_rail' ||
+              rawRailway == 'monorail')) {
+        final poly = _buildRibbonPolygon(
+          rawGeom,
+          halfWidthMeters: rawRailway == 'rail' ? 3.8 : 3.2,
+        );
+        if (poly.length >= 3) {
+          buildings.add(
+            _makeFootprint(
+              id: 'B_TRK_${el['id']}',
+              polygon: poly,
+              heightMeters: isElevatedLayer ? 7.8 : 1.6,
+              minHeightMeters: isElevatedLayer ? 5.2 : 0.0,
+              name: nameStr ?? 'Railway Line',
+              kind: isElevatedLayer ? 'metro_bridge_3d' : 'railway_track_3d',
+            ),
+          );
+        }
+        continue;
+      }
+
+      // 2. Rivers, Lakes & Canals
+      final bool isWaterBody = rawBldg.isEmpty &&
+          (rawNatural == 'water' ||
+              rawWaterway == 'riverbank' ||
+              rawWaterway == 'river' ||
+              rawWaterway == 'canal' ||
+              tags['water'] != null);
+      if (isWaterBody) {
+        final bool isClosedRing = rawGeom.length >= 4 &&
+            SimulationService.calculateDistanceMeters(rawGeom.first, rawGeom.last) < 25.0;
+        final poly = isClosedRing
+            ? rawGeom.sublist(0, rawGeom.length - 1)
+            : _buildRibbonPolygon(
+                rawGeom,
+                halfWidthMeters: rawWaterway == 'canal' ? 9.5 : 18.0,
+              );
+        if (poly.length >= 3) {
+          buildings.add(
+            _makeFootprint(
+              id: 'B_WTR_${el['id']}',
+              polygon: poly,
+              heightMeters: 1.0,
+              minHeightMeters: 0.0,
+              name: nameStr ?? 'Waterway',
+              kind: 'water_river',
+            ),
+          );
+        }
+        continue;
+      }
+
+      if (rawGeom.length < 3) continue;
+      final poly = rawGeom.length > 3 && rawGeom.first == rawGeom.last
+          ? rawGeom.sublist(0, rawGeom.length - 1)
+          : rawGeom;
+      if (poly.length < 3) continue;
+
+      // 3. Parks, Forests, Gardens & Natural Terrains / Hills
+      final bool isHillTerrain = rawBldg.isEmpty &&
+          (rawNatural == 'peak' ||
+              rawNatural == 'ridge' ||
+              rawNatural == 'cliff' ||
+              rawNatural == 'bare_rock');
+      if (isHillTerrain) {
+        buildings.add(
+          _makeFootprint(
+            id: 'B_HIL_${el['id']}',
+            polygon: poly,
+            heightMeters: 22.0,
+            name: nameStr ?? 'Natural Ridge',
+            kind: 'hill_terrain',
+            roofShape: 'pyramidal',
+          ),
+        );
+        continue;
+      }
+
+      final bool isParkTerrain = rawBldg.isEmpty &&
+          (rawLeisure == 'park' ||
+              rawLeisure == 'garden' ||
+              rawLeisure == 'nature_reserve' ||
+              rawLeisure == 'golf_course' ||
+              rawLanduse == 'forest' ||
+              rawLanduse == 'grass' ||
+              rawLanduse == 'meadow' ||
+              rawLanduse == 'recreation_ground' ||
+              rawNatural == 'wood' ||
+              rawNatural == 'grassland' ||
+              rawNatural == 'scrub');
+      if (isParkTerrain) {
+        buildings.add(
+          _makeFootprint(
+            id: 'B_PRK_${el['id']}',
+            polygon: poly,
+            heightMeters: 2.6,
+            name: nameStr ?? 'Green Park',
+            kind: 'park_terrain',
+          ),
+        );
+        continue;
+      }
+
+      // 4. Transit Stations (RRTS / Metro / Railway)
+      final bool isTransitCandidate = rawRailway == 'station' ||
+          rawRailway == 'platform' ||
+          rawRailway == 'halt' ||
+          rawPt == 'station' ||
+          rawPt == 'platform' ||
+          rawBldg == 'train_station' ||
+          rawBldg == 'transportation';
+
+      final bool isRrtsStation = isTransitCandidate &&
+          (nameLower.contains('rrts') ||
+              nameLower.contains('namo bharat') ||
+              nameLower.contains('rapidx') ||
+              operatorLower.contains('ncrtc') ||
+              operatorLower.contains('rrts'));
+
+      final bool isMetroStation = !isRrtsStation &&
+          (tags['station'] == 'subway' ||
+              tags['subway'] == 'yes' ||
+              rawRailway == 'subway' ||
+              (isTransitCandidate &&
+                  (nameLower.contains('metro') ||
+                      nameLower.contains('rapid rail') ||
+                      operatorLower.contains('metro') ||
+                      operatorLower.contains('dmrc') ||
+                      operatorLower.contains('nmrc'))));
+
+      final bool isTrainStation = !isMetroStation &&
+          !isRrtsStation &&
+          (isTransitCandidate ||
+              nameLower.contains('railway station') ||
+              nameLower.contains('train station') ||
+              nameLower.contains('junction'));
+
+      // 5. Iconic Monuments & Sacred Heritage Landmarks
+      final bool isArchMonument = RegExp(
+        r'\b(india\s*gate|gate\s*of\s*india|triumphal\s*arch|war\s*memorial)\b',
+      ).hasMatch(nameLower);
+
+      final bool isTajMausoleum = !isArchMonument &&
+          (RegExp(
+            r'\b(taj\s*mahal|humayun|safdarjung|mausoleum|bibi\s*ka\s*maqbara|makbara)\b',
+          ).hasMatch(nameLower) ||
+              rawHistoric == 'tomb');
+
+      final bool isTowerMinaret = !isArchMonument &&
+          !isTajMausoleum &&
+          (rawManMade == 'minaret' ||
+              RegExp(r'\b(qutub|qutb|kutub|minar|minaar|minaret|clock\s*tower|ghanta\s*ghar)\b')
+                  .hasMatch(nameLower));
+
+      final bool isMosqueDome = !isArchMonument &&
+          !isTajMausoleum &&
+          !isTowerMinaret &&
+          (rawBldg == 'mosque' ||
+              tags['religion'] == 'muslim' ||
+              RegExp(r'\b(jama\s*masjid|masjid|mosque|idgah|dargah)\b')
+                  .hasMatch(nameLower));
+
+      final bool isHistoricFort = !isArchMonument &&
+          !isTajMausoleum &&
+          !isTowerMinaret &&
+          !isMosqueDome &&
+          (rawHistoric == 'fort' ||
+              rawHistoric == 'castle' ||
+              rawHistoric == 'citadel' ||
+              rawHistoric == 'palace' ||
+              rawHistoric == 'city_gate' ||
+              rawBldg == 'fort' ||
+              rawBldg == 'castle' ||
+              RegExp(
+                r'\b(lal\s*qila|lal\s*quila|red\s*fort|purana\s*qila|purana\s*quila|agra\s*fort|fort|qila|quila|quilla|kila|citadel|bastion)\b',
+              ).hasMatch(nameLower));
+
+      final bool isTempleHeritage = !isArchMonument &&
+          !isTajMausoleum &&
+          !isTowerMinaret &&
+          !isMosqueDome &&
+          !isHistoricFort &&
+          (rawAmenity == 'place_of_worship' ||
+              rawBldg == 'temple' ||
+              rawBldg == 'shrine' ||
+              rawBldg == 'church' ||
+              rawBldg == 'gurudwara' ||
+              rawBldg == 'cathedral' ||
+              rawBldg == 'chapel' ||
+              rawBldg == 'monastery' ||
+              rawBldg == 'synagogue' ||
+              RegExp(
+                r'\b(akshar\s*dham|akshardham|mandir|temple|devalaya|gurudwara|church|iskcon|shrine|cathedral)\b',
+              ).hasMatch(nameLower));
+
+      final bool isMonumentAttraction = !isArchMonument &&
+          !isTajMausoleum &&
+          !isTowerMinaret &&
+          !isMosqueDome &&
+          !isHistoricFort &&
+          !isTempleHeritage &&
+          (rawHistoric.isNotEmpty ||
+              rawTourism == 'attraction' ||
+              rawTourism == 'museum' ||
+              rawTourism == 'gallery' ||
+              rawTourism == 'theme_park' ||
+              rawTourism == 'viewpoint' ||
+              rawBldg == 'museum' ||
+              RegExp(
+                r'\b(museum|monument|memorial|stupa|observatory|gallery|planetarium)\b',
+              ).hasMatch(nameLower));
+
+      final bool isSchoolCampus = !isHistoricFort &&
+          !isTempleHeritage &&
+          !isMonumentAttraction &&
+          (rawAmenity == 'school' ||
+              rawAmenity == 'college' ||
+              rawAmenity == 'university' ||
+              rawAmenity == 'kindergarten' ||
+              rawBldg == 'school' ||
+              rawBldg == 'college' ||
+              rawBldg == 'university' ||
+              RegExp(
+                r'\b(school|academy|vidyalaya|convent|college|university|iit|amity|jaypee|dps|ryan|cambridge|institute)\b',
+              ).hasMatch(nameLower));
+
+      // 6. Malls, Factories, Corporate Towers, Apartments & Houses
+      final bool isMall = !isHistoricFort &&
+          !isTempleHeritage &&
+          !isMonumentAttraction &&
+          !isMosqueDome &&
+          !isTajMausoleum &&
+          !isSchoolCampus &&
+          (rawBldg == 'mall' ||
+              rawShop == 'mall' ||
+              rawAmenity == 'marketplace' ||
+              ((rawBldg.isEmpty ||
+                      rawBldg == 'yes' ||
+                      rawBldg == 'retail' ||
+                      rawBldg == 'commercial' ||
+                      rawBldg == 'apartments' ||
+                      rawShop.isNotEmpty) &&
+                  RegExp(
+                    r'\b(mall|plaza|galleria|arcade|shopping|hypermarket|city\s*cent(?:re|er)|mart|multiplex|cinema)\b',
+                  ).hasMatch(nameLower)));
+
+      final bool isIndustrial = rawBldg == 'industrial' ||
+          rawBldg == 'warehouse' ||
+          rawBldg == 'factory' ||
+          rawBldg == 'manufacture' ||
+          rawBldg == 'shed' ||
+          rawBldg == 'hangar' ||
+          rawBldg == 'works' ||
+          rawBldg == 'garage' ||
+          tags['industrial'] != null ||
+          rawManMade == 'works' ||
+          rawLanduse == 'industrial' ||
+          RegExp(
+            r'\b(factory|industries|industrial|warehouse|godown|workshop|plant|manufacturing|foundry|steel|plastics|textile)\b',
+          ).hasMatch(nameLower);
+
+      final bool isCorporateTower = !isMall &&
+          !isIndustrial &&
+          !isHistoricFort &&
+          !isTempleHeritage &&
+          !isSchoolCampus &&
+          (rawOffice.isNotEmpty ||
+              rawBldg == 'office' ||
+              rawBldg == 'commercial' ||
+              rawBldg == 'headquarters' ||
+              RegExp(
+                r'\b(corp|corporate|tech|cyber|it\s*park|infotech|infosys|tcs|wipro|hcl|tech\s*mahindra|ithum|corenthum|business\s*park|advant|candor|software|world\s*trade)\b',
+              ).hasMatch(nameLower));
+
+      final bool isApartments = !isCorporateTower &&
+          !isMall &&
+          !isIndustrial &&
+          !isSchoolCampus &&
+          (rawBldg == 'apartments' ||
+              rawBldg == 'residential' ||
+              rawBldg == 'dormitory' ||
+              RegExp(
+                r'\b(apartments?|residency|enclave|heights|homes|greens|county|regency|society|vihar|niketan|condo|luxuria)\b',
+              ).hasMatch(nameLower));
+
+      final bool isSmallHouse = !isCorporateTower &&
+          !isApartments &&
+          !isSchoolCampus &&
+          (rawBldg == 'house' ||
+              rawBldg == 'detached' ||
+              rawBldg == 'bungalow' ||
+              rawBldg == 'semidetached_house' ||
+              rawBldg == 'villa' ||
+              rawBldg == 'cottage' ||
+              rawBldg == 'terrace' ||
+              rawBldg == 'hut' ||
+              rawBldg == 'cabin' ||
+              rawBldg == 'farm' ||
+              rawBldg == 'static_caravan');
+
+      final String enrichedKind;
+      if (isRrtsStation) {
+        enrichedKind = 'rrts_station';
+        stationCenters.add(poly.first);
+      } else if (isMetroStation) {
+        enrichedKind = 'metro_station';
+        stationCenters.add(poly.first);
+      } else if (isTrainStation) {
+        enrichedKind = 'train_station';
+        stationCenters.add(poly.first);
+      } else if (isArchMonument) {
+        enrichedKind = 'arch_monument';
+        landmarkCenters.add(poly.first);
+      } else if (isTajMausoleum) {
+        enrichedKind = 'taj_mausoleum';
+        landmarkCenters.add(poly.first);
+      } else if (isTowerMinaret) {
+        enrichedKind = 'tower_minaret';
+        landmarkCenters.add(poly.first);
+      } else if (isMosqueDome) {
+        enrichedKind = 'mosque_dome';
+        landmarkCenters.add(poly.first);
+      } else if (isHistoricFort) {
+        enrichedKind = 'historic_fort';
+        landmarkCenters.add(poly.first);
+      } else if (isTempleHeritage) {
+        enrichedKind = 'temple_heritage';
+        landmarkCenters.add(poly.first);
+      } else if (isMonumentAttraction) {
+        enrichedKind = 'monument_attraction';
+        landmarkCenters.add(poly.first);
+      } else if (isSchoolCampus) {
+        enrichedKind = 'school_campus';
+      } else if (isMall) {
+        enrichedKind = 'mall';
+      } else if (isIndustrial) {
+        enrichedKind = 'industrial';
+      } else if (isCorporateTower) {
+        enrichedKind = rawBldg == 'commercial' ? 'commercial' : 'corporate_tower';
+      } else if (isApartments) {
+        enrichedKind = 'apartments';
+      } else if (isSmallHouse) {
+        enrichedKind = 'house';
+      } else if (rawBldg.isNotEmpty && rawBldg != 'yes') {
+        enrichedKind = rawBldg;
+      } else if (rawAmenity.isNotEmpty ||
+          rawOffice.isNotEmpty ||
+          rawShop.isNotEmpty ||
+          rawRailway.isNotEmpty) {
+        enrichedKind = [rawAmenity, rawOffice, rawShop, rawRailway]
+            .firstWhere((v) => v.isNotEmpty);
+      } else {
+        enrichedKind = 'house';
+      }
+
+      // Compute realistic category-specific height
+      double heightM;
+      if (tags['height'] != null) {
+        final hParsed = double.tryParse(
+          tags['height'].toString().replaceAll(RegExp(r'[^0-9.]'), ''),
+        );
+        heightM = hParsed != null ? hParsed.clamp(4.5, 210.0) : 12.0;
+      } else if (tags['building:levels'] != null) {
+        final levels = double.tryParse(tags['building:levels'].toString());
+        heightM = levels != null ? (levels * 3.6).clamp(4.5, 180.0) : 12.0;
+      } else if (enrichedKind == 'tower_minaret') {
+        heightM = 58.0;
+      } else if (enrichedKind == 'taj_mausoleum') {
+        heightM = 46.0;
+      } else if (enrichedKind == 'arch_monument') {
+        heightM = 42.0;
+      } else if (enrichedKind == 'mosque_dome') {
+        heightM = 28.0;
+      } else if (enrichedKind == 'rrts_station') {
+        heightM = 19.5;
+      } else if (enrichedKind == 'metro_station') {
+        heightM = 16.5;
+      } else if (enrichedKind == 'train_station') {
+        heightM = rawRailway == 'platform' ? 8.5 : 13.5;
+      } else if (enrichedKind == 'historic_fort') {
+        heightM = 22.0 + (elId % 4) * 3.0;
+      } else if (enrichedKind == 'temple_heritage') {
+        heightM = 24.0 + (elId % 3) * 3.0;
+      } else if (enrichedKind == 'monument_attraction') {
+        heightM = 18.0 + (elId % 4) * 2.8;
+      } else if (enrichedKind == 'school_campus') {
+        heightM = 14.0 + (elId % 3) * 2.5;
+      } else if (enrichedKind == 'corporate_tower' || enrichedKind == 'commercial') {
+        heightM = 28.0 + (elId % 6) * 5.0;
+      } else if (enrichedKind == 'mall') {
+        heightM = 19.0 + (elId % 3) * 3.2;
+      } else if (enrichedKind == 'industrial') {
+        heightM = 8.5 + (elId % 4) * 1.8;
+      } else if (enrichedKind == 'house') {
+        heightM = 5.2 + (elId % 3) * 1.4;
+      } else if (enrichedKind == 'apartments') {
+        heightM = 20.0 + (elId % 7) * 4.5;
+      } else {
+        heightM = 10.5 + (elId % 6) * 3.2;
+      }
+
+      double minHeightM = 0.0;
+      if (tags['min_height'] != null) {
+        final mh = double.tryParse(
+          tags['min_height'].toString().replaceAll(RegExp(r'[^0-9.]'), ''),
+        );
+        if (mh != null) minHeightM = mh.clamp(0.0, max(0.0, heightM - 3.0));
+      } else if (tags['building:min_level'] != null) {
+        final ml = double.tryParse(tags['building:min_level'].toString());
+        if (ml != null) {
+          minHeightM = (ml * 3.5).clamp(0.0, max(0.0, heightM - 3.0));
+        }
+      } else if (enrichedKind == 'rrts_station' ||
+          (enrichedKind == 'metro_station' &&
+              (tags['elevated'] == 'yes' || tags['layer'] == '1' || tags['layer'] == '2'))) {
+        minHeightM = 4.8;
+      }
+
+      final String? roofShape = tags['roof:shape']?.toString().toLowerCase() ??
+          (enrichedKind == 'house'
+              ? 'hipped'
+              : (enrichedKind == 'industrial'
+                  ? 'sawtooth'
+                  : (enrichedKind == 'school_campus'
+                      ? 'gabled'
+                      : (enrichedKind == 'temple_heritage'
+                          ? 'temple_shikhara'
+                          : (enrichedKind == 'mosque_dome'
+                              ? 'mosque_dome'
+                              : (enrichedKind == 'taj_mausoleum'
+                                  ? 'taj_dome'
+                                  : (enrichedKind == 'arch_monument'
+                                      ? 'arch'
+                                      : (enrichedKind == 'tower_minaret'
+                                          ? 'minar'
+                                          : (enrichedKind == 'monument_attraction'
+                                              ? 'pyramidal'
+                                              : (enrichedKind == 'historic_fort'
+                                                  ? 'battlement'
+                                                  : ((enrichedKind == 'metro_station' ||
+                                                          enrichedKind == 'train_station' ||
+                                                          enrichedKind == 'rrts_station')
+                                                      ? 'vaulted'
+                                                      : null)))))))))));
+
+      buildings.add(
+        _makeFootprint(
+          id: 'B_${el['id']}',
+          polygon: poly,
+          heightMeters: heightM,
+          minHeightMeters: minHeightM,
+          name: nameStr,
+          kind: enrichedKind,
+          roofShape: roofShape,
+          wallColor: _parseOsmColor(tags['building:colour']),
+          roofColor: _parseOsmColor(tags['roof:colour']),
+          material: (tags['building:material'] ?? tags['roof:material'])
+              ?.toString()
+              .toLowerCase(),
+        ),
+      );
     }
 
-    final spanBucket = (effectiveSpan * 1000).round();
-    final key =
-        '${(center.latitude * 120).round()}_${(center.longitude * 120).round()}_s$spanBucket';
-    if (!forceRefresh && _buildingCache.containsKey(key)) {
+    // Synthesize 3D footprints for node-only Stations & Historic Monuments / Temples / Mosques / Towers
+    for (final node in pointNodes) {
+      final lat = (node['lat'] as num?)?.toDouble();
+      final lon = (node['lon'] as num?)?.toDouble();
+      if (lat == null || lon == null) continue;
+      final loc = LatLng(lat, lon);
+      final tags = (node['tags'] as Map<String, dynamic>?) ?? const {};
+      final rawRw = (tags['railway'] ?? '').toString().toLowerCase();
+      final rawPt = (tags['public_transport'] ?? '').toString().toLowerCase();
+      final rawAmenity = (tags['amenity'] ?? '').toString().toLowerCase();
+      final rawHistoric = (tags['historic'] ?? '').toString().toLowerCase();
+      final rawTourism = (tags['tourism'] ?? '').toString().toLowerCase();
+      final rawManMade = (tags['man_made'] ?? '').toString().toLowerCase();
+      final nameStr = (tags['name'] ?? tags['operator'] ?? '').toString().trim();
+      final nameLower = nameStr.toLowerCase();
+      final operatorLower = (tags['operator'] ?? tags['network'] ?? '').toString().toLowerCase();
+
+      if (rawRw == 'subway_entrance') continue;
+
+      final isStationNode = rawRw == 'station' ||
+          rawRw == 'halt' ||
+          rawPt == 'station' ||
+          tags['station'] == 'subway' ||
+          tags['subway'] == 'yes';
+
+      if (isStationNode) {
+        if (stationCenters.any(
+          (c) => SimulationService.calculateDistanceMeters(c, loc) < 95.0,
+        )) {
+          continue;
+        }
+        final isRrts = nameLower.contains('rrts') ||
+            nameLower.contains('namo bharat') ||
+            nameLower.contains('rapidx') ||
+            operatorLower.contains('ncrtc') ||
+            operatorLower.contains('rrts');
+        final isMetro = !isRrts &&
+            (tags['station'] == 'subway' ||
+                tags['subway'] == 'yes' ||
+                nameLower.contains('metro') ||
+                operatorLower.contains('metro') ||
+                operatorLower.contains('dmrc') ||
+                operatorLower.contains('nmrc'));
+        stationCenters.add(loc);
+        buildings.add(
+          _makeFootprint(
+            id: 'B_STN_${node['id']}',
+            polygon: _buildStationCanopyPolygon(
+              loc,
+              halfLengthMeters: isRrts ? 46.0 : (isMetro ? 38.0 : 44.0),
+              halfWidthMeters: isRrts ? 15.0 : (isMetro ? 12.0 : 14.0),
+            ),
+            heightMeters: isRrts ? 18.5 : (isMetro ? 15.5 : 13.0),
+            minHeightMeters: (isRrts || isMetro) ? 4.2 : 0.0,
+            name: nameStr.isNotEmpty
+                ? nameStr
+                : (isRrts ? 'RRTS Rapid Station' : (isMetro ? 'Metro Station' : 'Railway Station')),
+            kind: isRrts
+                ? 'rrts_station'
+                : (isMetro ? 'metro_station' : 'train_station'),
+            roofShape: 'vaulted',
+            material: 'glass',
+          ),
+        );
+      } else if (rawHistoric.isNotEmpty ||
+          rawAmenity == 'place_of_worship' ||
+          rawAmenity == 'school' ||
+          rawAmenity == 'college' ||
+          rawAmenity == 'university' ||
+          rawTourism == 'attraction' ||
+          rawTourism == 'museum' ||
+          rawManMade == 'minaret') {
+        if (nameLower.isEmpty) continue;
+        final bool isArch = RegExp(r'\b(india\s*gate|gate\s*of\s*india|triumphal\s*arch)\b')
+            .hasMatch(nameLower);
+        final bool isTaj = !isArch &&
+            (RegExp(r'\b(taj\s*mahal|humayun|mausoleum|makbara)\b').hasMatch(nameLower) ||
+                rawHistoric == 'tomb');
+        final bool isMinar = !isArch &&
+            !isTaj &&
+            (rawManMade == 'minaret' ||
+                RegExp(r'\b(qutub|qutb|kutub|minar|minaar|minaret|clock\s*tower)\b')
+                    .hasMatch(nameLower));
+        final bool isMosque = !isArch &&
+            !isTaj &&
+            !isMinar &&
+            (tags['religion'] == 'muslim' ||
+                RegExp(r'\b(jama\s*masjid|masjid|mosque|idgah|dargah)\b').hasMatch(nameLower));
+        final bool isFort = !isArch &&
+            !isTaj &&
+            !isMinar &&
+            !isMosque &&
+            (rawHistoric == 'fort' ||
+                rawHistoric == 'castle' ||
+                rawHistoric == 'citadel' ||
+                rawHistoric == 'palace' ||
+                RegExp(r'\b(lal\s*qila|lal\s*quila|red\s*fort|purana\s*qila|purana\s*quila|agra\s*fort|fort|qila|quila|quilla|kila|citadel)\b')
+                    .hasMatch(nameLower));
+        final bool isTemple = !isArch &&
+            !isTaj &&
+            !isMinar &&
+            !isMosque &&
+            !isFort &&
+            (rawAmenity == 'place_of_worship' ||
+                RegExp(r'\b(akshar\s*dham|akshardham|mandir|temple|gurudwara|church|iskcon)\b')
+                    .hasMatch(nameLower));
+        final bool isSchool = !isArch &&
+            !isTaj &&
+            !isMinar &&
+            !isMosque &&
+            !isFort &&
+            !isTemple &&
+            (rawAmenity == 'school' ||
+                rawAmenity == 'college' ||
+                rawAmenity == 'university');
+
+        final String lKind;
+        final String lRoof;
+        final double lHeight;
+        final double lHalfLen;
+        if (isArch) {
+          lKind = 'arch_monument';
+          lRoof = 'arch';
+          lHeight = 42.0;
+          lHalfLen = 22.0;
+        } else if (isTaj) {
+          lKind = 'taj_mausoleum';
+          lRoof = 'taj_dome';
+          lHeight = 46.0;
+          lHalfLen = 28.0;
+        } else if (isMinar) {
+          lKind = 'tower_minaret';
+          lRoof = 'minar';
+          lHeight = 56.0;
+          lHalfLen = 12.0;
+        } else if (isMosque) {
+          lKind = 'mosque_dome';
+          lRoof = 'mosque_dome';
+          lHeight = 28.0;
+          lHalfLen = 24.0;
+        } else if (isFort) {
+          lKind = 'historic_fort';
+          lRoof = 'battlement';
+          lHeight = 24.0;
+          lHalfLen = 30.0;
+        } else if (isTemple) {
+          lKind = 'temple_heritage';
+          lRoof = 'temple_shikhara';
+          lHeight = 25.0;
+          lHalfLen = 20.0;
+        } else if (isSchool) {
+          lKind = 'school_campus';
+          lRoof = 'gabled';
+          lHeight = 14.5;
+          lHalfLen = 22.0;
+        } else {
+          lKind = 'monument_attraction';
+          lRoof = 'pyramidal';
+          lHeight = 18.0;
+          lHalfLen = 18.0;
+        }
+
+        // Spatial Node-to-Polygon Promotion: if an existing OSM building footprint encloses
+        // this landmark/school node (within 65m), promote it instead of leaving it as a generic box!
+        bool promotedExisting = false;
+        for (int idx = 0; idx < buildings.length; idx++) {
+          final existing = buildings[idx];
+          if (existing.kind == 'house' ||
+              existing.kind == 'apartments' ||
+              existing.kind == 'yes' ||
+              existing.kind == 'public' ||
+              existing.kind == 'civic') {
+            if (SimulationService.calculateDistanceMeters(existing.polygon.first, loc) <= 65.0) {
+              buildings[idx] = _makeFootprint(
+                id: existing.id,
+                polygon: existing.polygon,
+                heightMeters: max(existing.heightMeters, lHeight),
+                minHeightMeters: existing.minHeightMeters,
+                name: existing.name?.isNotEmpty == true ? existing.name : nameStr,
+                kind: lKind,
+                roofShape: lRoof,
+                wallColor: existing.wallColor,
+                roofColor: existing.roofColor,
+                material: isFort ? 'brick' : 'stone',
+              );
+              promotedExisting = true;
+              break;
+            }
+          }
+        }
+        if (promotedExisting) {
+          landmarkCenters.add(loc);
+          continue;
+        }
+
+        if (landmarkCenters.any(
+          (c) => SimulationService.calculateDistanceMeters(c, loc) < 75.0,
+        )) {
+          continue;
+        }
+
+        landmarkCenters.add(loc);
+        buildings.add(
+          _makeFootprint(
+            id: 'B_LMK_${node['id']}',
+            polygon: _buildStationCanopyPolygon(
+              loc,
+              halfLengthMeters: lHalfLen,
+              halfWidthMeters: lHalfLen * 0.85,
+            ),
+            heightMeters: lHeight,
+            name: nameStr.isNotEmpty ? nameStr : 'Historic Landmark',
+            kind: lKind,
+            roofShape: lRoof,
+            material: isFort ? 'brick' : 'stone',
+          ),
+        );
+      }
+    }
+    return buildings;
+  }
+
+  /// Fast Priority Landmarks, Transit Hubs, Flyovers, Rail/Metro Bridges, Rivers & Parks stream (<1s Overpass).
+  static Future<OsmViewportBuildingsSnapshot> _fetchPriorityTerrainCell({
+    required String cacheKey,
+    required double s,
+    required double w,
+    required double n,
+    required double e,
+    required bool forceRefresh,
+  }) async {
+    if (!forceRefresh && _priorityTerrainCache.containsKey(cacheKey)) {
       return OsmViewportBuildingsSnapshot(
-        buildings: _buildingCache[key]!,
+        buildings: _priorityTerrainCache[cacheKey]!,
         fetchedAt: DateTime.now(),
         fetchSucceeded: true,
       );
     }
 
     final ql =
-        '[out:json][timeout:12];way["building"]($s,$w,$n,$e);out geom 1400;';
-    final json = await _queryOverpass(ql, timeout: const Duration(seconds: 12));
+        '[out:json][timeout:6];('
+        'nwr["historic"]($s,$w,$n,$e);'
+        'nwr["amenity"~"^(place_of_worship|school|college|university)\$"]($s,$w,$n,$e);'
+        'nwr["tourism"~"^(attraction|museum|monument|theme_park)\$"]($s,$w,$n,$e);'
+        'nwr["railway"~"^(station|halt|platform)\$"]($s,$w,$n,$e);'
+        'nwr["public_transport"="station"]($s,$w,$n,$e);'
+        'node["station"="subway"]($s,$w,$n,$e);'
+        'way["man_made"~"^(bridge|tower)\$"]($s,$w,$n,$e);'
+        'way["bridge"]["highway"]($s,$w,$n,$e);'
+        'way["bridge"]["railway"]($s,$w,$n,$e);'
+        'way["highway"]["layer"~"^[1-4]\$"]($s,$w,$n,$e);'
+        'way["railway"~"^(rail|subway|light_rail|monorail)\$"]($s,$w,$n,$e);'
+        'way["natural"~"^(water|wood|peak|ridge|cliff)\$"]($s,$w,$n,$e);'
+        'way["waterway"~"^(river|canal|riverbank)\$"]($s,$w,$n,$e);'
+        'way["leisure"~"^(park|garden|nature_reserve)\$"]($s,$w,$n,$e);'
+        'way["landuse"~"^(forest|grass|recreation_ground)\$"]($s,$w,$n,$e);'
+        ');out center geom 800;';
+    final json = await _queryOverpass(
+      ql,
+      timeout: const Duration(seconds: 6),
+      fastRace: true,
+    );
     final now = DateTime.now();
     if (json == null) {
-      if (_buildingCache.containsKey(key)) {
+      return OsmViewportBuildingsSnapshot(
+        buildings: _priorityTerrainCache[cacheKey] ?? const [],
+        fetchedAt: now,
+        fetchSucceeded: _priorityTerrainCache.containsKey(cacheKey),
+      );
+    }
+
+    final parsed =
+        _parseBuildingElements(json['elements'] as List<dynamic>? ?? const []);
+    if (_priorityTerrainCache.length > 180) {
+      _priorityTerrainCache.remove(_priorityTerrainCache.keys.first);
+    }
+    _priorityTerrainCache[cacheKey] = parsed;
+    return OsmViewportBuildingsSnapshot(
+      buildings: parsed,
+      fetchedAt: now,
+      fetchSucceeded: true,
+    );
+  }
+
+  static Future<OsmViewportBuildingsSnapshot> _fetchBuildingCell({
+    required String cacheKey,
+    required double s,
+    required double w,
+    required double n,
+    required double e,
+    required bool forceRefresh,
+  }) async {
+    if (!forceRefresh && _buildingCache.containsKey(cacheKey)) {
+      return OsmViewportBuildingsSnapshot(
+        buildings: _buildingCache[cacheKey]!,
+        fetchedAt: DateTime.now(),
+        fetchSucceeded: true,
+      );
+    }
+
+    final ql =
+        '[out:json][timeout:7];('
+        'way["shop"="mall"]($s,$w,$n,$e);'
+        'relation["building"]($s,$w,$n,$e);'
+        'way["building:part"]($s,$w,$n,$e);'
+        'way["building"]($s,$w,$n,$e);'
+        'nwr["railway"~"^(station|halt)\$"]($s,$w,$n,$e);'
+        'node["station"="subway"]($s,$w,$n,$e);'
+        ');out center geom 950;';
+    final json = await _queryOverpass(
+      ql,
+      timeout: const Duration(seconds: 9),
+      fastRace: true,
+    );
+    final now = DateTime.now();
+    if (json == null) {
+      if (_buildingCache.containsKey(cacheKey)) {
         return OsmViewportBuildingsSnapshot(
-          buildings: _buildingCache[key]!,
+          buildings: _buildingCache[cacheKey]!,
           fetchedAt: now,
           fetchSucceeded: true,
         );
@@ -2340,61 +3497,190 @@ class OsmOverpassService {
       );
     }
 
-    final elements = (json['elements'] as List<dynamic>? ?? []);
-    final List<Building3DFootprint> buildings = [];
-    for (final raw in elements) {
-      final way = raw as Map<String, dynamic>;
-      if (way['type'] != 'way') continue;
-      final rawPoly = _extractGeometryPolyline(way);
-      if (rawPoly.length < 3) continue;
-      final poly = rawPoly.length > 3 && rawPoly.first == rawPoly.last
-          ? rawPoly.sublist(0, rawPoly.length - 1)
-          : rawPoly;
-      if (poly.length < 3) continue;
-
-      final tags = (way['tags'] as Map<String, dynamic>?) ?? const {};
-      double heightM = 14.0;
-      if (tags['height'] != null) {
-        final hParsed = double.tryParse(
-          tags['height'].toString().replaceAll(RegExp(r'[^0-9.]'), ''),
-        );
-        if (hParsed != null) heightM = hParsed.clamp(6.0, 180.0);
-      } else if (tags['building:levels'] != null) {
-        final levels = double.tryParse(tags['building:levels'].toString());
-        if (levels != null) heightM = (levels * 3.6).clamp(6.0, 160.0);
-      } else {
-        heightM = 11.0 + ((way['id'] as int) % 8) * 4.5;
-      }
-
-      final rawBldg = tags['building']?.toString() ?? 'yes';
-      final enrichedKind = (rawBldg != 'yes' && rawBldg.isNotEmpty)
-          ? rawBldg
-          : (tags['amenity'] ??
-                  tags['office'] ??
-                  tags['shop'] ??
-                  tags['railway'] ??
-                  rawBldg)
-              .toString();
-
-      buildings.add(
-        Building3DFootprint(
-          id: 'B_${way['id']}',
-          polygon: poly,
-          heightMeters: heightM,
-          name: tags['name']?.toString(),
-          kind: enrichedKind,
-        ),
-      );
-    }
-
-    if (_buildingCache.length > 60) {
+    final buildings =
+        _parseBuildingElements(json['elements'] as List<dynamic>? ?? const []);
+    if (_buildingCache.length > 220) {
       _buildingCache.remove(_buildingCache.keys.first);
     }
-    _buildingCache[key] = buildings;
+    _buildingCache[cacheKey] = buildings;
     return OsmViewportBuildingsSnapshot(
       buildings: buildings,
       fetchedAt: now,
       fetchSucceeded: true,
+    );
+  }
+
+  /// Fetches REAL OSM 3D landmarks, parks, rivers, bridges & building footprints across
+  /// EVERY sector of the visible map viewport using two parallel streams (fast Terrain/Landmark
+  /// stream + Building stream) and per-cell cache hits.
+  static Future<OsmViewportBuildingsSnapshot> fetch3DBuildingsSnapshot(
+    LatLng center, {
+    double? zoom,
+    SpatialBounds? bounds,
+    double? spanDeg,
+    bool forceRefresh = false,
+    void Function(List<Building3DFootprint> partial)? onPartialLoaded,
+  }) async {
+    final effectiveSpan =
+        spanDeg ?? (zoom != null ? buildingFetchSpanForZoom(zoom) : 0.016);
+
+    if (bounds == null) {
+      final s = center.latitude - effectiveSpan;
+      final n = center.latitude + effectiveSpan;
+      final w = center.longitude - effectiveSpan;
+      final e = center.longitude + effectiveSpan;
+      final spanBucket = (effectiveSpan * 1000).round();
+      final key =
+          '${(center.latitude * 120).round()}_${(center.longitude * 120).round()}_s$spanBucket';
+      final pFuture = _fetchPriorityTerrainCell(
+        cacheKey: 'pt_$key',
+        s: s,
+        w: w,
+        n: n,
+        e: e,
+        forceRefresh: forceRefresh,
+      ).then((snap) {
+        if (snap.buildings.isNotEmpty) onPartialLoaded?.call(snap.buildings);
+        return snap;
+      });
+      final bFuture = _fetchBuildingCell(
+        cacheKey: key,
+        s: s,
+        w: w,
+        n: n,
+        e: e,
+        forceRefresh: forceRefresh,
+      );
+      final both = await Future.wait([pFuture, bFuture]);
+      final merged = <String, Building3DFootprint>{
+        for (final b in both[1].buildings) b.id: b,
+        for (final p in both[0].buildings) p.id: p,
+      };
+      return OsmViewportBuildingsSnapshot(
+        buildings: merged.values.toList(),
+        fetchedAt: DateTime.now(),
+        fetchSucceeded: both[0].fetchSucceeded || both[1].fetchSucceeded,
+      );
+    }
+
+    const double cellLatStep = 0.014;
+    const double cellLonStep = 0.016;
+    final halfLat = min(0.017, max(effectiveSpan * 0.72, (bounds.neLat - bounds.swLat).abs() * 0.50));
+    final halfLon = min(0.021, max(effectiveSpan * 0.80, (bounds.neLng - bounds.swLng).abs() * 0.50));
+    final vSwLat = center.latitude - halfLat;
+    final vNeLat = center.latitude + halfLat;
+    final vSwLon = center.longitude - halfLon;
+    final vNeLon = center.longitude + halfLon;
+
+    final int rStart = (vSwLat / cellLatStep).floor();
+    final int rEnd = (vNeLat / cellLatStep).floor();
+    final int cStart = (vSwLon / cellLonStep).floor();
+    final int cEnd = (vNeLon / cellLonStep).floor();
+
+    final Map<String, Building3DFootprint> mergedById = {};
+    final List<({int r, int c})> uncachedCells = [];
+    bool anySucceeded = false;
+
+    for (int r = rStart; r <= rEnd; r++) {
+      for (int c = cStart; c <= cEnd; c++) {
+        final cKey = 'bg_${r}_$c';
+        final pKey = 'pt_${r}_$c';
+        if (!forceRefresh && _buildingCache.containsKey(cKey)) {
+          anySucceeded = true;
+          for (final b in _buildingCache[cKey]!) {
+            mergedById[b.id] = b;
+          }
+          if (_priorityTerrainCache.containsKey(pKey)) {
+            for (final p in _priorityTerrainCache[pKey]!) {
+              mergedById[p.id] = p;
+            }
+          }
+        } else {
+          uncachedCells.add((r: r, c: c));
+        }
+      }
+    }
+
+    if (mergedById.isNotEmpty) {
+      onPartialLoaded?.call(mergedById.values.toList());
+    }
+
+    if (uncachedCells.isNotEmpty) {
+      int minR = uncachedCells.first.r, maxR = uncachedCells.first.r;
+      int minC = uncachedCells.first.c, maxC = uncachedCells.first.c;
+      for (final cell in uncachedCells) {
+        if (cell.r < minR) minR = cell.r;
+        if (cell.r > maxR) maxR = cell.r;
+        if (cell.c < minC) minC = cell.c;
+        if (cell.c > maxC) maxC = cell.c;
+      }
+      final cs = minR * cellLatStep;
+      final cn = (maxR + 1) * cellLatStep + 0.0004;
+      final cw = minC * cellLonStep;
+      final ce = (maxC + 1) * cellLonStep + 0.0004;
+      final spanKey = '${minR}_${minC}_${maxR}_$maxC';
+
+      final priorityFuture = _fetchPriorityTerrainCell(
+        cacheKey: 'pt_span_$spanKey',
+        s: cs,
+        w: cw,
+        n: cn,
+        e: ce,
+        forceRefresh: forceRefresh,
+      ).then((pSnap) {
+        if (pSnap.fetchSucceeded && pSnap.buildings.isNotEmpty) {
+          onPartialLoaded?.call(pSnap.buildings);
+        }
+        return pSnap;
+      });
+      final bldgFuture = _fetchBuildingCell(
+        cacheKey: 'bg_span_$spanKey',
+        s: cs,
+        w: cw,
+        n: cn,
+        e: ce,
+        forceRefresh: forceRefresh,
+      );
+
+      final results = await Future.wait([priorityFuture, bldgFuture]);
+      final pSnap = results[0];
+      final bSnap = results[1];
+
+      if (pSnap.fetchSucceeded || bSnap.fetchSucceeded) {
+        anySucceeded = true;
+        for (final cell in uncachedCells) {
+          final cellS = cell.r * cellLatStep;
+          final cellN = cellS + cellLatStep;
+          final cellW = cell.c * cellLonStep;
+          final cellE = cellW + cellLonStep;
+          _buildingCache['bg_${cell.r}_${cell.c}'] = bSnap.buildings.where((b) {
+            final p = b.polygon.first;
+            return p.latitude >= cellS &&
+                p.latitude <= cellN &&
+                p.longitude >= cellW &&
+                p.longitude <= cellE;
+          }).toList();
+          _priorityTerrainCache['pt_${cell.r}_${cell.c}'] = pSnap.buildings.where((b) {
+            final p = b.polygon.first;
+            return p.latitude >= cellS &&
+                p.latitude <= cellN &&
+                p.longitude >= cellW &&
+                p.longitude <= cellE;
+          }).toList();
+        }
+        for (final b in bSnap.buildings) {
+          mergedById[b.id] = b;
+        }
+        for (final p in pSnap.buildings) {
+          mergedById[p.id] = p;
+        }
+      }
+    }
+
+    return OsmViewportBuildingsSnapshot(
+      buildings: mergedById.values.toList(),
+      fetchedAt: DateTime.now(),
+      fetchSucceeded: anySucceeded,
     );
   }
 
@@ -2408,43 +3694,99 @@ class OsmOverpassService {
       final parsed = int.tryParse(rawColor.substring(1), radix: 16);
       if (parsed != null) return Color(0xFF000000 | parsed);
     }
-    if (combined.contains('blue')) return const Color(0xFF3B82F6);
-    if (combined.contains('yellow')) return const Color(0xFFFACC15);
-    if (combined.contains('red')) return const Color(0xFFEF4444);
-    if (combined.contains('green')) return const Color(0xFF10B981);
-    if (combined.contains('magenta')) return const Color(0xFFEC4899);
-    if (combined.contains('pink')) return const Color(0xFFF472B6);
-    if (combined.contains('violet') || combined.contains('purple')) return const Color(0xFFA855F7);
-    if (combined.contains('aqua') || combined.contains('cyan')) return const Color(0xFF06B6D4);
-    if (combined.contains('orange') || combined.contains('airport')) return const Color(0xFFF97316);
+    if (combined.contains('blue')) return const Color(0xFF1A73E8);
+    if (combined.contains('yellow')) return const Color(0xFFEAB308);
+    if (combined.contains('red')) return const Color(0xFFDC2626);
+    if (combined.contains('green')) return const Color(0xFF059669);
+    if (combined.contains('magenta')) return const Color(0xFFC026D3);
+    if (combined.contains('pink')) return const Color(0xFFDB2777);
+    if (combined.contains('violet') || combined.contains('purple')) return const Color(0xFF7C3AED);
+    if (combined.contains('aqua') || combined.contains('cyan')) return const Color(0xFF0891B2);
+    if (combined.contains('orange') || combined.contains('airport')) return const Color(0xFFEA580C);
     if (combined.contains('rapid') || combined.contains('rrts') || combined.contains('namo')) {
-      return const Color(0xFF22D3EE);
+      return const Color(0xFF0284C7);
+    }
+    if (combined.contains('grey') || combined.contains('gray') || combined.contains('silver')) {
+      return const Color(0xFF475569);
     }
     return switch (type) {
-      TransitLineType.metro => const Color(0xFF3B82F6),
-      TransitLineType.lightRail => const Color(0xFF06B6D4),
-      TransitLineType.train => const Color(0xFF10B981),
-      _ => const Color(0xFF38BDF8),
+      TransitLineType.metro => const Color(0xFF1A73E8),
+      TransitLineType.lightRail => const Color(0xFF0891B2),
+      TransitLineType.train => const Color(0xFF059669),
+      _ => const Color(0xFF0284C7),
     };
   }
 
-  /// Fetches REAL OSM Metro, Subway, Light Rail, and Railway network tracks + stations
-  /// across the visible map viewport for Transit Mode.
+  /// Stitches fragmented OSM way polylines into continuous smooth Metro/Rail corridors.
+  static List<List<LatLng>> _stitchTransitSegments(List<List<LatLng>> segments) {
+    if (segments.length <= 1) return segments;
+    final remaining = segments.map((s) => List<LatLng>.from(s)).toList();
+    final stitched = <List<LatLng>>[];
+    const double joinThresholdDeg = 0.0014; // ~150m junction tolerance
+
+    bool near(LatLng a, LatLng b) {
+      return (a.latitude - b.latitude).abs() <= joinThresholdDeg &&
+          (a.longitude - b.longitude).abs() <= joinThresholdDeg;
+    }
+
+    while (remaining.isNotEmpty) {
+      final chain = remaining.removeAt(0);
+      bool extended = true;
+      while (extended && remaining.isNotEmpty) {
+        extended = false;
+        for (int i = 0; i < remaining.length; i++) {
+          final cand = remaining[i];
+          if (cand.length < 2) {
+            remaining.removeAt(i);
+            extended = true;
+            break;
+          }
+          if (near(chain.last, cand.first)) {
+            chain.addAll(cand.skip(1));
+            remaining.removeAt(i);
+            extended = true;
+            break;
+          } else if (near(chain.last, cand.last)) {
+            chain.addAll(cand.reversed.skip(1));
+            remaining.removeAt(i);
+            extended = true;
+            break;
+          } else if (near(chain.first, cand.last)) {
+            chain.insertAll(0, cand.take(cand.length - 1));
+            remaining.removeAt(i);
+            extended = true;
+            break;
+          } else if (near(chain.first, cand.first)) {
+            final rev = cand.reversed.toList();
+            chain.insertAll(0, rev.take(rev.length - 1));
+            remaining.removeAt(i);
+            extended = true;
+            break;
+          }
+        }
+      }
+      if (chain.length >= 2) stitched.add(chain);
+    }
+    return stitched;
+  }
+
+  /// Fetches REAL OSM Metro, Subway, Light Rail, Railway & Bus Transit tracks + stations
+  /// across the visible map viewport for Google Maps-grade Transit Mode rendering.
   static Future<OsmViewportTransitSnapshot> fetchViewportTransitNetwork(
     LatLng center, {
     SpatialBounds? bounds,
-    double radiusDeg = 0.065,
+    double radiusDeg = 0.09,
     bool forceRefresh = false,
   }) async {
     double halfLat = radiusDeg;
     double halfLon = radiusDeg;
     if (bounds != null) {
-      halfLat = min(0.18, max(radiusDeg, (bounds.neLat - bounds.swLat).abs() * 0.65));
-      halfLon = min(0.20, max(radiusDeg, (bounds.neLng - bounds.swLng).abs() * 0.65));
+      halfLat = min(0.28, max(radiusDeg, (bounds.neLat - bounds.swLat).abs() * 0.72));
+      halfLon = min(0.30, max(radiusDeg, (bounds.neLng - bounds.swLng).abs() * 0.72));
     }
 
     final key =
-        'tr_${(center.latitude * 30).round()}_${(center.longitude * 30).round()}_${(halfLat * 100).round()}';
+        'tr_${(center.latitude * 25).round()}_${(center.longitude * 25).round()}_${(halfLat * 80).round()}';
     if (!forceRefresh && _transitNetworkCache.containsKey(key)) {
       final cached = _transitNetworkCache[key]!;
       if (DateTime.now().difference(cached.fetchedAt).inMinutes < 4) {
@@ -2452,18 +3794,31 @@ class OsmOverpassService {
       }
     }
 
-    final s = center.latitude - halfLat;
-    final n = center.latitude + halfLat;
-    final w = center.longitude - halfLon;
-    final e = center.longitude + halfLon;
+    Future<Map<String, dynamic>?> runSweep(double hLat, double hLon) {
+      final s = center.latitude - hLat;
+      final n = center.latitude + hLat;
+      final w = center.longitude - hLon;
+      final e = center.longitude + hLon;
+      // Query route relations (for official line names & Metro colors), subway/light_rail tracks,
+      // mainline commuter rail (excluding yard/siding noise), and real station nodes.
+      final ql = '[out:json][timeout:14];('
+          'relation["route"~"^(subway|light_rail|monorail|tram)\$"]($s,$w,$n,$e);'
+          'way["railway"~"^(subway|light_rail|monorail|tram)\$"]($s,$w,$n,$e);'
+          'way["railway"="rail"]["usage"~"^(main|branch)\$"]($s,$w,$n,$e);'
+          'node["railway"~"^(station|halt|tram_stop)\$"]($s,$w,$n,$e);'
+          'way["railway"="station"]($s,$w,$n,$e);'
+          'nwr["public_transport"="station"]($s,$w,$n,$e);'
+          'node["station"="subway"]($s,$w,$n,$e);'
+          'nwr["amenity"="bus_station"]($s,$w,$n,$e);'
+          ');out center geom 1800;';
+      return _queryOverpass(
+        ql,
+        timeout: const Duration(seconds: 14),
+        fastRace: true,
+      );
+    }
 
-    final ql = '[out:json][timeout:10];('
-        'way["railway"~"^(subway|light_rail|rail|monorail|tram)\$"]($s,$w,$n,$e);'
-        'node["railway"~"^(station|halt|tram_stop)\$"]($s,$w,$n,$e);'
-        'node["station"="subway"]($s,$w,$n,$e);'
-        ');out geom 500;';
-
-    final json = await _queryOverpass(ql, timeout: const Duration(seconds: 10));
+    Map<String, dynamic>? json = await runSweep(halfLat, halfLon);
     final now = DateTime.now();
     if (json == null) {
       if (_transitNetworkCache.containsKey(key)) {
@@ -2477,17 +3832,109 @@ class OsmOverpassService {
       );
     }
 
-    final elements = (json['elements'] as List<dynamic>? ?? []);
+    var elements = (json['elements'] as List<dynamic>? ?? []);
+    if (elements.isEmpty && (halfLat < 0.16 || halfLon < 0.18)) {
+      final wideJson = await runSweep(max(halfLat, 0.18), max(halfLon, 0.20));
+      if (wideJson != null) {
+        elements = (wideJson['elements'] as List<dynamic>? ?? []);
+      }
+    }
+
     final List<TransitNetworkLine> lines = [];
     final List<PoiMarker> stations = [];
+    final Set<int> relationCoveredWayIds = {};
+    final Map<String, ({Color color, String lineName, String lineCode})> stationLineHints = {};
 
+    // 1. Parse route relations first so stitched Metro tracks carry official names & colors
     for (final raw in elements) {
       final el = raw as Map<String, dynamic>;
+      if (el['type']?.toString() != 'relation') continue;
       final tags = (el['tags'] as Map<String, dynamic>?) ?? const {};
-      if (el['type'] == 'way') {
+      final routeKind = (tags['route'] ?? '').toString().toLowerCase();
+      if (routeKind != 'subway' &&
+          routeKind != 'light_rail' &&
+          routeKind != 'monorail' &&
+          routeKind != 'tram' &&
+          routeKind != 'train') {
+        continue;
+      }
+
+      final tType = routeKind == 'subway'
+          ? TransitLineType.metro
+          : (routeKind == 'light_rail' || routeKind == 'monorail' || routeKind == 'tram'
+              ? TransitLineType.lightRail
+              : TransitLineType.train);
+      final relColor = _resolveTransitLineColor(tags, tType);
+      final rawName = (tags['name'] ?? tags['network'] ?? tags['operator'] ?? tType.label)
+          .toString()
+          .trim();
+      final lineName = rawName.isEmpty ? tType.label : rawName;
+      final lineCode = (tags['ref'] ??
+              (tType == TransitLineType.metro
+                  ? 'M'
+                  : (tType == TransitLineType.lightRail ? 'LR' : 'RAIL')))
+          .toString();
+
+      final members = (el['members'] as List<dynamic>? ?? []);
+      final relWayPolys = <List<LatLng>>[];
+      for (final mRaw in members) {
+        if (mRaw is! Map<String, dynamic>) continue;
+        final mType = mRaw['type']?.toString() ?? '';
+        if (mType == 'way') {
+          final wayRef = (mRaw['ref'] as num?)?.toInt();
+          if (wayRef != null) relationCoveredWayIds.add(wayRef);
+          final poly = _extractGeometryPolyline(mRaw);
+          if (poly.length >= 2) {
+            relWayPolys.add(poly);
+          }
+        } else if (mType == 'node') {
+          final lat = (mRaw['lat'] as num?)?.toDouble();
+          final lon = (mRaw['lon'] as num?)?.toDouble();
+          if (lat != null && lon != null) {
+            final gridKey = '${(lat * 250).round()}_${(lon * 250).round()}';
+            stationLineHints.putIfAbsent(
+              gridKey,
+              () => (color: relColor, lineName: lineName, lineCode: lineCode),
+            );
+          }
+        }
+      }
+
+      final stitched = _stitchTransitSegments(relWayPolys);
+      for (int i = 0; i < stitched.length; i++) {
+        lines.add(
+          TransitNetworkLine(
+            id: 'TR_REL_${el['id']}_$i',
+            name: lineName,
+            code: lineCode,
+            color: relColor,
+            type: tType,
+            polyline: stitched[i],
+          ),
+        );
+      }
+    }
+
+    // 2. Parse standalone track ways not already grouped inside a route relation
+    final List<Map<String, dynamic>> stationElements = [];
+    for (final raw in elements) {
+      final el = raw as Map<String, dynamic>;
+      final elType = el['type']?.toString() ?? '';
+      if (elType == 'relation') continue;
+      final tags = (el['tags'] as Map<String, dynamic>?) ?? const {};
+      final rw = (tags['railway'] ?? '').toString().toLowerCase();
+      final isTrackWay = elType == 'way' &&
+          (rw == 'subway' ||
+              rw == 'light_rail' ||
+              rw == 'rail' ||
+              rw == 'monorail' ||
+              rw == 'tram');
+
+      if (isTrackWay) {
+        final wayId = (el['id'] as num?)?.toInt();
+        if (wayId != null && relationCoveredWayIds.contains(wayId)) continue;
         final poly = _extractGeometryPolyline(el);
         if (poly.length < 2) continue;
-        final rw = (tags['railway'] ?? '').toString().toLowerCase();
         final TransitLineType tType = rw == 'subway'
             ? TransitLineType.metro
             : (rw == 'light_rail' || rw == 'monorail' || rw == 'tram'
@@ -2509,50 +3956,108 @@ class OsmOverpassService {
             polyline: poly,
           ),
         );
-      } else if (el['type'] == 'node') {
-        final lat = (el['lat'] as num?)?.toDouble();
-        final lon = (el['lon'] as num?)?.toDouble();
-        if (lat == null || lon == null) continue;
-        final title = (tags['name'] ?? tags['operator'] ?? '').toString().trim();
-        if (title.isEmpty) continue;
-        final loc = LatLng(lat, lon);
-        if (stations.any(
-          (s) => SimulationService.calculateDistanceMeters(s.location, loc) < 120,
-        )) {
-          continue;
-        }
-        final isSubway = tags['station'] == 'subway' || tags['subway'] == 'yes';
-        final color = _resolveTransitLineColor(
-          tags,
-          isSubway ? TransitLineType.metro : TransitLineType.train,
-        );
-        final departures = TransitAndRideService.buildLiveDepartures(
-          stationTitle: title,
-          location: loc,
-          networkHint: tags['network']?.toString() ?? tags['operator']?.toString(),
-        )
-            .take(4)
-            .map((d) => '${d.lineCode} · ${d.lineName} in ${d.departsInMins} min (${d.platform})')
-            .toList();
-        stations.add(
-          PoiMarker(
-            id: 'OSM_STN_${el['id']}',
-            title: title,
-            address: (tags['network'] ?? tags['operator'] ?? 'Metro / Rail Transit Hub').toString(),
-            location: loc,
-            category: PoiCategory.transitHub,
-            icon: isSubway ? Icons.subway_rounded : Icons.train_rounded,
-            color: color,
-            badgeText: isSubway ? 'Metro' : 'Rail Station',
-            rating: 4.5,
-            reviewCount: 240,
-            transitDepartures: departures,
-            osmType: 'node',
-            osmId: el['id']?.toString(),
-          ),
-        );
+      } else {
+        stationElements.add(el);
       }
     }
+
+    // Sort station candidates so actual Metro/Rail stations precede generic stops/bus stations
+    int stationPriority(Map<String, dynamic> el) {
+      final tags = (el['tags'] as Map<String, dynamic>?) ?? const {};
+      if (tags['station'] == 'subway' || tags['subway'] == 'yes') return 0;
+      if (tags['railway'] == 'station') return 1;
+      if (tags['public_transport'] == 'station') return 2;
+      if (tags['railway'] == 'halt' || tags['railway'] == 'tram_stop') return 3;
+      return 4;
+    }
+
+    stationElements.sort((a, b) => stationPriority(a).compareTo(stationPriority(b)));
+
+    for (final el in stationElements) {
+      final tags = (el['tags'] as Map<String, dynamic>?) ?? const {};
+      final elType = el['type']?.toString() ?? '';
+      final rw = (tags['railway'] ?? '').toString().toLowerCase();
+      double? lat = (el['lat'] as num?)?.toDouble();
+      double? lon = (el['lon'] as num?)?.toDouble();
+      if (lat == null || lon == null) {
+        final centerMap = el['center'] as Map<String, dynamic>?;
+        lat = (centerMap?['lat'] as num?)?.toDouble();
+        lon = (centerMap?['lon'] as num?)?.toDouble();
+      }
+      if (lat == null || lon == null) {
+        final poly = _extractGeometryPolyline(el);
+        if (poly.isNotEmpty) {
+          lat = poly.first.latitude;
+          lon = poly.first.longitude;
+        }
+      }
+      if (lat == null || lon == null) continue;
+      final title = (tags['name'] ?? tags['operator'] ?? '').toString().trim();
+      if (title.isEmpty) continue;
+      final loc = LatLng(lat, lon);
+      if (stations.any(
+        (s) => SimulationService.calculateDistanceMeters(s.location, loc) < 120,
+      )) {
+        continue;
+      }
+
+      final hintKey = '${(lat * 250).round()}_${(lon * 250).round()}';
+      final relHint = stationLineHints[hintKey];
+
+      final isSubway = tags['station'] == 'subway' ||
+          tags['subway'] == 'yes' ||
+          rw == 'subway_entrance' ||
+          (relHint != null);
+      final isBusStation = tags['amenity'] == 'bus_station';
+      final color = isBusStation
+          ? const Color(0xFFF59E0B)
+          : (relHint?.color ??
+              _resolveTransitLineColor(
+                tags,
+                isSubway ? TransitLineType.metro : TransitLineType.train,
+              ));
+      final departures = TransitAndRideService.buildLiveDepartures(
+        stationTitle: title,
+        location: loc,
+        networkHint: relHint?.lineName ??
+            tags['network']?.toString() ??
+            tags['operator']?.toString(),
+      )
+          .take(4)
+          .map((d) => '${d.lineCode} · ${d.lineName} in ${d.departsInMins} min (${d.platform})')
+          .toList();
+      stations.add(
+        PoiMarker(
+          id: 'OSM_STN_${el['id']}',
+          title: title,
+          address: relHint != null
+              ? '${relHint.lineName} · ${(tags['network'] ?? 'Metro Transit').toString()}'
+              : (tags['network'] ?? tags['operator'] ?? 'Metro / Rail Transit Hub').toString(),
+          location: loc,
+          category: PoiCategory.transitHub,
+          icon: isBusStation
+              ? Icons.directions_bus_rounded
+              : (isSubway ? Icons.subway_rounded : Icons.train_rounded),
+          color: color,
+          badgeText: isBusStation
+              ? 'Transit Hub'
+              : (relHint != null
+                  ? '${relHint.lineCode} · Metro'
+                  : (isSubway ? 'Metro' : 'Rail Station')),
+          rating: 4.5,
+          reviewCount: 240,
+          transitDepartures: departures,
+          osmType: elType,
+          osmId: el['id']?.toString(),
+        ),
+      );
+    }
+
+    stations.sort((a, b) {
+      final da = SimulationService.calculateDistanceMeters(center, a.location);
+      final db = SimulationService.calculateDistanceMeters(center, b.location);
+      return da.compareTo(db);
+    });
 
     final snapshot = OsmViewportTransitSnapshot(
       lines: lines,

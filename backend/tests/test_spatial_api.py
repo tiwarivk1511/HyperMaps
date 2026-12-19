@@ -195,6 +195,51 @@ class SpatialApiTests(unittest.TestCase):
                 self.assertTrue(body2["cache_hit"])
                 self.assertEqual(mock_fetch.await_count, 1)
 
+    def test_live_websocket_handshake_sync_and_hazard_broadcast(self) -> None:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/live?client_id=test_driver_1") as ws1:
+                hello = ws1.receive_json()
+                self.assertEqual(hello["type"], "connected")
+                self.assertEqual(hello["client_id"], "test_driver_1")
+
+                ws1.send_json({"type": "ping", "ts": 12345})
+                pong = ws1.receive_json()
+                self.assertEqual(pong["type"], "pong")
+                self.assertEqual(pong["ts"], 12345)
+
+                ws1.send_json(
+                    {
+                        "type": "subscribe_viewport",
+                        "lat": 28.6130,
+                        "lng": 77.2295,
+                        "zoom": 15.5,
+                        "signal_ids": ["SIG_101", "SIG_102"],
+                    }
+                )
+                sub = ws1.receive_json()
+                self.assertEqual(sub["type"], "viewport_subscribed")
+                self.assertEqual(len(sub["signals"]), 2)
+                self.assertIn(sub["signals"][0]["state"], {"green", "yellow", "red"})
+
+                ws1.send_json(
+                    {
+                        "type": "hazard_report",
+                        "id": "HAZ_WS_1",
+                        "kind": "roadwork",
+                        "lat": 28.6135,
+                        "lng": 77.2301,
+                        "title": "Metro Pillar Work",
+                        "description": "Left lane barricaded",
+                    }
+                )
+                haz = ws1.receive_json()
+                self.assertEqual(haz["type"], "hazard_broadcast")
+                self.assertEqual(haz["hazard"]["id"], "HAZ_WS_1")
+
+            status = client.get("/api/v1/live/status")
+            self.assertEqual(status.status_code, 200)
+            self.assertGreaterEqual(status.json()["active_hazards"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
