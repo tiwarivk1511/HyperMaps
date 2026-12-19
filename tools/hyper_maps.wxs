@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+    <Product Id="*"
+             Name="HyperMaps"
+             Language="1033"
+             Version="1.0.0.0"
+             Manufacturer="HyperMaps"
+             UpgradeCode="D37F8E32-6A1B-4C91-897F-8534C19A6372">
+
+        <Package InstallerVersion="200"
+                 Compressed="yes"
+                 InstallScope="perMachine"
+                 Description="HyperMaps Global Real-time Navigation &amp; 3D City Map" />
+
+        <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+        <MediaTemplate EmbedCab="yes" />
+
+        <!-- Directory Structure -->
+        <Directory Id="TARGETDIR" Name="SourceDir">
+            <Directory Id="ProgramFiles64Folder">
+                <Directory Id="INSTALLFOLDER" Name="HyperMaps">
+                    <Directory Id="DATAFOLDER" Name="data">
+                        <Directory Id="FLUTTERASSETS" Name="flutter_assets">
+                            <Directory Id="ASSETSDIR" Name="assets">
+                                <Directory Id="ASSETS3D" Name="3d">
+                                    <Directory Id="ASSETSMODELS" Name="models" />
+                                </Directory>
+                                <Directory Id="ASSETSIMG" Name="images" />
+                            </Directory>
+                            <Directory Id="FONTSDIR" Name="fonts" />
+                            <Directory Id="PACKAGESDIR" Name="packages">
+                                <Directory Id="CUPERTINOICONS" Name="cupertino_icons">
+                                    <Directory Id="CUPERTINOASSETS" Name="assets" />
+                                </Directory>
+                                <Directory Id="FLUTTERMAP" Name="flutter_map">
+                                    <Directory Id="FLUTTERMAPLIB" Name="lib">
+                                        <Directory Id="FLUTTERMAPASSETS" Name="assets" />
+                                    </Directory>
+                                </Directory>
+                            </Directory>
+                            <Directory Id="SHADERSDIR" Name="shaders" />
+                        </Directory>
+                    </Directory>
+                </Directory>
+            </Directory>
+            <Directory Id="ProgramMenuFolder">
+                <Directory Id="ApplicationProgramsFolder" Name="HyperMaps"/>
+            </Directory>
+            <Directory Id="DesktopFolder" Name="Desktop" />
+        </Directory>
+
+        <!-- Components and Shortcuts -->
+        <DirectoryRef Id="ApplicationProgramsFolder">
+            <Component Id="ApplicationShortcut" Guid="7B9F1E2A-3C4D-5E6F-7A8B-9C0D1E2F3A4B">
+                <Shortcut Id="ApplicationStartMenuShortcut"
+                          Name="HyperMaps"
+                          Description="Global Real-Time Navigation &amp; 3D Maps"
+                          Target="[INSTALLFOLDER]hyper_maps.exe"
+                          WorkingDirectory="INSTALLFOLDER"/>
+                <RemoveFolder Id="CleanUpShortCut" On="uninstall"/>
+                <RegistryValue Root="HKCU" Key="Software\HyperMaps" Name="installed" Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+        </DirectoryRef>
+
+        <DirectoryRef Id="DesktopFolder">
+            <Component Id="DesktopShortcutComponent" Guid="8C0A2F3B-4D5E-6F7A-8B9C-0D1E2F3A4B5C">
+                <Shortcut Id="ApplicationDesktopShortcut"
+                          Name="HyperMaps"
+                          Description="Global Real-Time Navigation &amp; 3D Maps"
+                          Target="[INSTALLFOLDER]hyper_maps.exe"
+                          WorkingDirectory="INSTALLFOLDER"/>
+                <RegistryValue Root="HKCU" Key="Software\HyperMaps" Name="desktop_shortcut" Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+        </DirectoryRef>
+
+        <!-- Feature List -->
+        <Feature Id="MainFeature" Title="HyperMaps" Level="1">
+            <ComponentGroupRef Id="AppFilesGroup" />
+            <ComponentRef Id="ApplicationShortcut" />
+            <ComponentRef Id="DesktopShortcutComponent" />
+        </Feature>
+    </Product>
+</Wix>

@@ -60,7 +60,10 @@ hyper_maps/
 │       └── widgets/                       # MapCanvas, SignalCountdownCard, SearchAndRoutePanel, drawers & HUD
 ├── tools/                                 # Build & installer scripts
 │   ├── inno_setup.iss                     # Inno Setup compiler configuration
-│   └── build_installer.ps1                # One-click Windows build & installer generator script
+│   ├── build_installer.ps1                # Inno Setup .exe installer generator script
+│   ├── hyper_maps.wxs                     # WiX Toolset XML configuration for MSI package
+│   ├── setup_wix.ps1                      # WiX standalone binaries downloader
+│   └── build_msi.ps1                      # WiX .msi installer generator script
 ├── backend/                               # Optional FastAPI + PostGIS nearby-places spatial API
 │   ├── app/                               # main.py, db.py, cache.py, ranking.py, models.py
 │   ├── migrations/                        # SQL schema migrations
@@ -75,7 +78,6 @@ hyper_maps/
 ### Prerequisites
 - Flutter SDK (tested on `3.50.1` / Dart `^3.14.0`)
 - Visual Studio 2022 / 2026 with "Desktop development with C++" workload (for Windows desktop build)
-- Inno Setup 6 (optional, for compiling `.exe` installer setup package)
 - Optional for backend: Python 3.11+ and PostgreSQL/PostGIS
 
 ### Run the Flutter App
@@ -104,13 +106,22 @@ flutter build windows --release
 The output directory will be created at: `build/windows/x64/runner/Release/`
 
 ### 2. Generate Installable Windows Setup (`.exe` Installer)
-To compile the single-file setup installer (`HyperMaps-Setup-v1.0.0.exe`) in one step:
+To compile the single-file setup installer (`HyperMaps-Setup-v1.0.0.exe`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "tools/build_installer.ps1"
 ```
-The output installer setup file will be generated at:
+The output setup installer file will be generated at:
 `dist/HyperMaps-Setup-v1.0.0.exe`
+
+### 3. Generate Windows Installer Package (`.msi` Package)
+To compile the official Windows Installer MSI package (`HyperMaps-v1.0.0.msi`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "tools/build_msi.ps1"
+```
+The output MSI package file will be generated at:
+`dist/HyperMaps-v1.0.0.msi`
 
 ---
 

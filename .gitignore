@@ -33,6 +33,13 @@ migrate_working_dir/
 /build/
 /coverage/
 
+# WiX Toolset temporary build files
+tools/wix/
+tools/*.wixobj
+tools/app_files.wxs
+tools/wix.zip
+*.wixpdb
+
 # Symbolication related
 app.*.symbols
 
