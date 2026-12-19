@@ -2,6 +2,24 @@
 
 Global real-time navigation, live traffic & signal countdowns, architectural 3D city rendering, multi-modal transit routing, and geospatial POI discovery built with Flutter and OpenStreetMap / OSRM / Overpass APIs (plus an optional FastAPI + PostGIS geospatial backend).
 
+---
+
+## 🖥️ System Requirements & Minimum Configurations
+
+To install and run **HyperMaps** smoothly on Windows PC, your system should meet or exceed the following specifications:
+
+| Component | Minimum Requirements | Recommended Specifications |
+| :--- | :--- | :--- |
+| **Operating System** | Windows 10 (64-bit, Version 1809+) | Windows 11 (64-bit, latest build) |
+| **Processor (CPU)** | Dual-core Intel Core i3 / AMD Ryzen 3 (2.0 GHz) | Quad-core Intel Core i5 / AMD Ryzen 5 or higher |
+| **System Memory (RAM)** | 4 GB RAM | 8 GB RAM or higher |
+| **Graphics (GPU)** | DirectX 11 / OpenGL 3.3 compatible GPU | Intel Iris Xe / NVIDIA GeForce / AMD Radeon GPU with updated drivers |
+| **Storage** | 250 MB free disk space | 1 GB free disk space (for map tile caching) |
+| **Network** | Broadband Internet Connection | High-speed Internet for live OSM tiles, Overpass signals, OSRM routing & TTS |
+| **Audio** | Audio output device (for Voice Navigation & TTS) | Speakers or Headset |
+
+---
+
 ## Key Features
 
 - **GeoJSON & Polydata Live Traffic Signals**
@@ -25,6 +43,8 @@ Global real-time navigation, live traffic & signal countdowns, architectural 3D 
 - **Two-Stage Spatial POI Search & AI Co-Pilot**
   - Searches real-world places, addresses, and categories (`EV Charging`, `Fuel`, `Parking`, `Restaurants`, `Hospitals`, `Attractions`, `Metro & Trains`) with GeoJSON polygon footprints, Bayesian prominence/detour ranking (`SpatialPoiPipelineService`), `Search this area` bounds filtering, and natural-language AI Co-Pilot commands (`AiCopilotService`).
 
+---
+
 ## Project Structure
 
 ```text
@@ -38,6 +58,9 @@ hyper_maps/
 │       ├── screens/main_navigation_screen.dart
 │       ├── theme/app_theme.dart
 │       └── widgets/                       # MapCanvas, SignalCountdownCard, SearchAndRoutePanel, drawers & HUD
+├── tools/                                 # Build & installer scripts
+│   ├── inno_setup.iss                     # Inno Setup compiler configuration
+│   └── build_installer.ps1                # One-click Windows build & installer generator script
 ├── backend/                               # Optional FastAPI + PostGIS nearby-places spatial API
 │   ├── app/                               # main.py, db.py, cache.py, ranking.py, models.py
 │   ├── migrations/                        # SQL schema migrations
@@ -45,10 +68,14 @@ hyper_maps/
 └── test/                                  # Flutter widget & unit tests
 ```
 
+---
+
 ## Getting Started
 
 ### Prerequisites
 - Flutter SDK (tested on `3.50.1` / Dart `^3.14.0`)
+- Visual Studio 2022 / 2026 with "Desktop development with C++" workload (for Windows desktop build)
+- Inno Setup 6 (optional, for compiling `.exe` installer setup package)
 - Optional for backend: Python 3.11+ and PostgreSQL/PostGIS
 
 ### Run the Flutter App
@@ -65,7 +92,29 @@ flutter run -d windows
 flutter run -d chrome
 ```
 
-### Run Tests & Static Analysis
+---
+
+## 📦 Windows PC Build & Installer Generation
+
+### 1. Build Standalone Windows Executable
+To generate the release executable and dependencies:
+```bash
+flutter build windows --release
+```
+The output directory will be created at: `build/windows/x64/runner/Release/`
+
+### 2. Generate Installable Windows Setup (`.exe` Installer)
+To compile the single-file setup installer (`HyperMaps-Setup-v1.0.0.exe`) in one step:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "tools/build_installer.ps1"
+```
+The output installer setup file will be generated at:
+`dist/HyperMaps-Setup-v1.0.0.exe`
+
+---
+
+## Run Tests & Static Analysis
 
 ```bash
 flutter analyze
